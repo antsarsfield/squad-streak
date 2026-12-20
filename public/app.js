@@ -300,17 +300,35 @@ function weekStrip(u) {
     return `<div class="wd ${cls}"><span>${l}</span><i>${cls === "w" ? ic("check") : cls === "h" ? ic("plane") : cls === "r" ? "R" : cls === "x" ? ic("x") : ""}</i></div>`;
   }).join("")}</div>`;
 }
+const stateLine = (s) => ({ done: "Done today", off: "Time off", pending: "Waiting for votes", risk: "Ends at midnight", todo: s.restLeft ? `${s.restLeft} rest day${s.restLeft > 1 ? "s" : ""} left` : "Not posted yet" }[s.state]);
 VIEWS.streaks = () => {
   const me = status(S.me.username);
   const rows = S.members.map((m) => ({ m, s: status(m.username) })).sort((a, b) => b.s.current - a.s.current || b.s.best - a.s.best);
   const headline = me.todayDone ? "Done for today 🔥" : me.off ? "On time off today" : me.pending ? "Waiting for approval" : me.atRisk ? "Your streak ends at midnight" : me.current ? `Post today or use a rest day` : "Post today to start a streak";
+  // podium: 2nd, 1st, 3rd from left to right; everyone else in a list underneath
+  const top = rows.slice(0, 3), rest = rows.slice(3);
+  const place = (r, i) => !r ? "" : `<button class="pod p${i + 1} ${r.s.state}" data-who="${esc(r.m.username)}" aria-label="${i + 1}${["st", "nd", "rd"][i]}: ${esc(r.m.name)}, ${r.s.current} day streak">
+      ${i === 0 ? '<span class="crown" aria-hidden="true">👑</span>' : ""}${avatar(r.m.username, "pa")}
+      <b class="pn">${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
+      <span class="pstreak">${ic("flame")}${r.s.current}</span>
+      <span class="block"><span class="pl">${i + 1}</span><small class="st ${r.s.state}">${stateLine(r.s)}</small></span>
+    </button>`;
   return `
-  <section class="hero ${me.atRisk ? "risk" : ""}">
-    <div class="big">${ic("flame")}<b>${me.current}</b></div><p class="mute">day streak · best ${me.best}</p>
-    <h3>${headline}</h3>
+  <h2 class="lbl">Leaderboard</h2>
+  <section class="podium">${place(top[1], 1)}${place(top[0], 0)}${place(top[2], 2)}</section>
+  ${top.some((r) => r.s.atRisk && r.m.username !== S.me.username) ? `<div class="row" style="justify-content:center;gap:8px;margin-top:10px">${top.filter((r) => r.s.atRisk && r.m.username !== S.me.username).map((r) => `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge ${esc(r.m.name)}</button>`).join("")}</div>` : ""}
+  ${rest.length ? `<div class="card board" style="margin-top:12px">${rest.map((r, i) => `<div class="r">
+    <span class="pos">${i + 4}</span><button class="who" data-who="${esc(r.m.username)}">${avatar(r.m.username)}<span><b>${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
+      <small class="st ${r.s.state}">${stateLine(r.s)}</small></span></button>
+    ${r.s.atRisk && r.m.username !== S.me.username ? `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge</button>` : ""}
+    <span class="num ${r.s.current ? "" : "cold"}">${ic("flame")}${r.s.current}</span>
+  </div>`).join("")}</div>` : ""}
+  <h2 class="lbl">You</h2>
+  <section class="card mine ${me.atRisk ? "risk" : ""}">
+    <div class="row sp"><div class="mbig">${ic("flame")}<b>${me.current}</b><span class="mute">day streak<br>best ${me.best}</span></div><h3 class="mhead">${headline}</h3></div>
     ${weekStrip(S.me.username)}
-    <p class="mute">${me.restLeft} of ${S.cfg.restDays} rest days left this week</p>
-    ${saveAvailable() ? `<button class="linkbtn" data-x="newSave" style="margin-top:8px">Missed a day? Ask for a streak save</button>` : ""}
+    <p class="mute small" style="text-align:center">${me.restLeft} of ${S.cfg.restDays} rest days left this week</p>
+    ${saveAvailable() ? `<p style="text-align:center;margin-top:6px"><button class="linkbtn" data-x="newSave">Missed a day? Ask for a streak save</button></p>` : ""}
   </section>
   <div class="card squad"><div class="row sp"><div><small class="mute">Squad streak</small><div class="sq">${ic("flame")}<b>${S.group.current}</b><span class="mute">day${S.group.current === 1 ? "" : "s"}</span></div></div><span class="mute small">Best ${S.group.best}</span></div>
     <p class="mute small">Days in a row everyone's streak stayed alive.</p></div>
@@ -318,13 +336,6 @@ VIEWS.streaks = () => {
   ${S.goals.length ? `<div class="stack" style="margin-top:0">${S.goals.map(goalCard).join("")}</div>` : `<p class="mute">Set a target for the whole squad, like 100 workouts this month.</p>`}
   <div class="row sp lbl"><span>Challenges</span><button class="btn sm" data-x="newChallenge">${ic("plus")}New</button></div>
   ${S.challenges.length ? `<div class="stack" style="margin-top:0">${S.challenges.map(challengeCard).join("")}</div>` : `<p class="mute">No challenges yet. Start one, like "most days in January".</p>`}
-  <h2 class="lbl">Leaderboard</h2>
-  <div class="card board">${rows.map((r, i) => `<div class="r">
-    <span class="pos">${i + 1}</span><button class="who" data-who="${esc(r.m.username)}">${avatar(r.m.username)}<span><b>${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
-      <small class="st ${r.s.state}">${{ done: "Done today", off: "Time off", pending: "Waiting for votes", risk: "Ends at midnight", todo: r.s.restLeft ? `${r.s.restLeft} rest day${r.s.restLeft > 1 ? "s" : ""} left` : "Not posted yet" }[r.s.state]}</small></span></button>
-    ${r.s.atRisk && r.m.username !== S.me.username ? `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge</button>` : ""}
-    <span class="num ${r.s.current ? "" : "cold"}">${ic("flame")}${r.s.current}</span>
-  </div>`).join("")}</div>
   <div class="btns" style="margin-top:12px"><button class="btn full" data-go="rules">${ic("circle-help")}How streaks work</button></div>`;
 };
 function saveAvailable() {

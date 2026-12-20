@@ -403,6 +403,33 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 .sfoot{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:40px 16px calc(24px + var(--safeB));background:linear-gradient(transparent,rgba(0,0,0,.75));display:flex;flex-direction:column;gap:4px}
 .snav{position:absolute;top:80px;bottom:120px;width:40%;background:none;border:0;z-index:2}
 .snav.l{left:0}.snav.r{right:0}
+
+/* leaderboard podium */
+.podium{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:8px;margin-top:4px}
+.pod{display:flex;flex-direction:column;align-items:center;gap:4px;background:none;border:0;padding:0;color:var(--ink);position:relative;min-width:0}
+.pod .av.pa{width:64px;height:64px;font-size:26px;box-shadow:0 0 0 3px var(--bg),0 0 0 6px var(--line)}
+.pod.p1 .av.pa{width:84px;height:84px;font-size:34px;box-shadow:0 0 0 3px var(--bg),0 0 0 6px #f5b301}
+.pod.p2 .av.pa{box-shadow:0 0 0 3px var(--bg),0 0 0 6px #b8c1cc}
+.pod.p3 .av.pa{box-shadow:0 0 0 3px var(--bg),0 0 0 6px #cd8a52}
+.crown{font-size:26px;line-height:1;margin-bottom:-6px}
+.pn{font-size:15px;margin-top:6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pstreak{display:flex;align-items:center;gap:2px;font:800 30px/1 var(--cond)}
+.pod.p1 .pstreak{font-size:38px}
+.pstreak .i{width:20px;height:20px;color:var(--fire)}
+.pod.p1 .pstreak .i{width:26px;height:26px}
+.block{width:100%;margin-top:6px;border-radius:14px 14px 0 0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;padding:10px 4px 8px;background:color-mix(in srgb,var(--or) 14%,var(--card2))}
+.pod.p1 .block{height:112px;background:linear-gradient(180deg,color-mix(in srgb,#f5b301 30%,var(--card2)),color-mix(in srgb,#f5b301 10%,var(--card2)))}
+.pod.p2 .block{height:84px;background:color-mix(in srgb,#b8c1cc 24%,var(--card2))}
+.pod.p3 .block{height:64px;background:color-mix(in srgb,#cd8a52 24%,var(--card2))}
+.pl{font:800 30px/1 var(--cond);color:var(--ink);opacity:.85}
+.block .st{font-size:11px;text-align:center;line-height:1.2}
+.mine{margin-top:0}
+.mbig{display:flex;align-items:center;gap:6px}
+.mbig b{font:800 52px/1 var(--cond)}
+.mbig .i{width:36px;height:36px;color:var(--fire)}
+.mine.risk .mbig .i{color:var(--red)}
+.mbig .mute{font-size:13px;line-height:1.25}
+.mhead{font-size:15px;text-align:right;max-width:46%}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
