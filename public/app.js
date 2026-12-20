@@ -87,7 +87,7 @@ const closesIn = (h) => { const left = h.created + 48 * 3600e3 - Date.now(); ret
 /* ---------- load and route ---------- */
 async function load() { S = await api("state"); render(); }
 let closeOpenSheet = null;
-function go(t) { if (location.hash !== "#" + t) location.hash = t; else route(); }
+function go(t) { if (t === "streaks") board = "now"; if (location.hash !== "#" + t) location.hash = t; else route(); }
 function route() {
   if (closeOpenSheet) closeOpenSheet();
   const h = (location.hash || "#feed").slice(1);
@@ -312,27 +312,33 @@ function weekStrip(u) {
   }).join("")}</div>`;
 }
 const stateLine = (s) => ({ done: "Done today", off: "Time off", pending: "Waiting for votes", risk: "Ends at midnight", todo: s.restLeft ? `${s.restLeft} rest day${s.restLeft > 1 ? "s" : ""} left` : "Not posted yet" }[s.state]);
+// Leaderboard: current streak (default), each person's best ever streak, or all-time workout days.
+let board = "now";
+const BOARDS = { now: ["Streak", (r) => r.s.current, "flame", "day streak"], best: ["Best ever", (r) => r.s.best, "trophy", "best streak"], all: ["All time", (r) => r.total, "dumbbell", "workouts"] };
 VIEWS.streaks = () => {
   const me = status(S.me.username);
-  const rows = S.members.map((m) => ({ m, s: status(m.username) })).sort((a, b) => b.s.current - a.s.current || b.s.best - a.s.best);
+  const [, score, bIcon, bWord] = BOARDS[board];
+  const rows = S.members.map((m) => ({ m, s: status(m.username), total: coveredDays(S.days[m.username] || {}, []).workouts.size }))
+    .sort((a, b) => score(b) - score(a) || b.s.current - a.s.current || b.s.best - a.s.best);
   const headline = me.todayDone ? "Done for today 🔥" : me.off ? "On time off today" : me.pending ? "Waiting for approval" : me.atRisk ? "Your streak ends at midnight" : me.current ? `Post today or use a rest day` : "Post today to start a streak";
   // podium: 2nd, 1st, 3rd from left to right; everyone else in a list underneath
   const top = rows.slice(0, 3), rest = rows.slice(3);
-  const place = (r, i) => !r ? "" : `<button class="pod p${i + 1} ${r.s.state}" data-who="${esc(r.m.username)}" aria-label="${i + 1}${["st", "nd", "rd"][i]}: ${esc(r.m.name)}, ${r.s.current} day streak">
+  const place = (r, i) => !r ? "" : `<button class="pod p${i + 1} ${r.s.state}" data-who="${esc(r.m.username)}" aria-label="${i + 1}${["st", "nd", "rd"][i]}: ${esc(r.m.name)}, ${score(r)} ${bWord}">
       ${i === 0 ? '<span class="crown" aria-hidden="true">👑</span>' : ""}${avatar(r.m.username, "pa")}
       <b class="pn">${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
-      <span class="pstreak">${ic("flame")}${r.s.current}</span>
-      <span class="block"><span class="pl">${i + 1}</span><small class="st ${r.s.state}">${stateLine(r.s)}</small></span>
+      <span class="pstreak ${board}">${ic(bIcon)}${score(r)}</span>
+      <span class="block"><span class="pl">${i + 1}</span><small class="st ${board === "now" ? r.s.state : ""}">${board === "now" ? stateLine(r.s) : board === "best" ? (r.s.best && r.s.best === r.s.current ? "Going now 🔥" : `Now ${r.s.current}`) : `${r.total} day${r.total === 1 ? "" : "s"}`}</small></span>
     </button>`;
   return `
   <h2 class="lbl">Leaderboard</h2>
+  <div class="seg" role="group" aria-label="Leaderboard" style="margin:0 0 14px">${Object.entries(BOARDS).map(([k, [l]]) => `<button class="${board === k ? "on" : ""}" data-x="board" data-b="${k}" aria-pressed="${board === k}">${l}</button>`).join("")}</div>
   <section class="podium">${place(top[1], 1)}${place(top[0], 0)}${place(top[2], 2)}</section>
-  ${top.some((r) => r.s.atRisk && r.m.username !== S.me.username) ? `<div class="row" style="justify-content:center;gap:8px;margin-top:10px">${top.filter((r) => r.s.atRisk && r.m.username !== S.me.username).map((r) => `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge ${esc(r.m.name)}</button>`).join("")}</div>` : ""}
+  ${board === "now" && top.some((r) => r.s.atRisk && r.m.username !== S.me.username) ? `<div class="row" style="justify-content:center;gap:8px;margin-top:10px">${top.filter((r) => r.s.atRisk && r.m.username !== S.me.username).map((r) => `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge ${esc(r.m.name)}</button>`).join("")}</div>` : ""}
   ${rest.length ? `<div class="card board" style="margin-top:12px">${rest.map((r, i) => `<div class="r">
     <span class="pos">${i + 4}</span><button class="who" data-who="${esc(r.m.username)}">${avatar(r.m.username)}<span><b>${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
-      <small class="st ${r.s.state}">${stateLine(r.s)}</small></span></button>
-    ${r.s.atRisk && r.m.username !== S.me.username ? `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge</button>` : ""}
-    <span class="num ${r.s.current ? "" : "cold"}">${ic("flame")}${r.s.current}</span>
+      <small class="st ${board === "now" ? r.s.state : ""}">${board === "now" ? stateLine(r.s) : board === "best" ? `Now ${r.s.current}` : "workouts"}</small></span></button>
+    ${board === "now" && r.s.atRisk && r.m.username !== S.me.username ? `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge</button>` : ""}
+    <span class="num ${score(r) ? "" : "cold"}">${ic(bIcon)}${score(r)}</span>
   </div>`).join("")}</div>` : ""}
   <h2 class="lbl">You</h2>
   <section class="card mine ${me.atRisk ? "risk" : ""}">
@@ -678,6 +684,7 @@ const EXTRA = {
     };
     f.click();
   },
+  board: (b) => { board = b.dataset.b; render(); },
   units: (b) => { S.me.units = b.dataset.u; render(); act(null, () => api("account", { body: { units: b.dataset.u } }), b.dataset.u === "lb" ? "Showing pounds" : "Showing kilos"); },
   removeAvatar: (b) => { if (confirm("Remove your profile photo?")) act(b, () => api("me/avatar", { method: "DELETE" }), "Photo removed"); },
   saveName: (b) => act(b, () => api("account", { body: { name: $("#nm").value } }), "Saved"),
@@ -799,7 +806,8 @@ function compose(photo, takenAt, cam, closeCam, restart) {
     <div class="cam-top"><button class="cbtn" data-c="retake" aria-label="Retake">${ic("chevron-left")}</button><span></span><span></span></div>
     <img class="shot" src="${photo}" alt="Your photo">
     <div class="compose-bot">
-      <div class="types" role="group" aria-label="Workout type (optional)">${TYPES.map(([n, i]) => `<button class="opt" aria-pressed="false" data-t="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("")}</div>
+      <div class="types" role="group" aria-label="Workout type (optional)" id="ctypes"></div>
+      <div class="hide" id="cother"><input class="in cap-in" id="cain" maxlength="30" placeholder="What did you do? e.g. Padel" aria-label="Your activity" style="margin-bottom:6px"><div id="csave"></div></div>
       <div class="types" role="group" aria-label="Trained with (optional)"><span class="tlabel">With</span>${S.members.filter((m) => m.username !== S.me.username).map((m) => `<button class="opt" aria-pressed="false" data-tag="${esc(m.username)}">${avatar(m.username, "xs")}${esc(m.name)}</button>`).join("")}
         <button class="opt pbopt" aria-pressed="false" id="pbt">🏆 New PB</button></div>
       <input class="in cap-in hide" id="pbin" maxlength="60" placeholder="Your PB, e.g. ${units() === "lb" ? "Squat 265lb" : "Squat 120kg"} or 5k in 24:10" aria-label="Personal best" style="margin-bottom:8px">
@@ -807,11 +815,28 @@ function compose(photo, takenAt, cam, closeCam, restart) {
       <button class="send" id="send" aria-label="Post">${ic("check")}</button></div>
       <p class="err" id="err"></p>
     </div></div>`;
-  cam.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => {
-    const was = b.getAttribute("aria-pressed") === "true";
-    cam.querySelectorAll("[data-t]").forEach((x) => x.setAttribute("aria-pressed", "false"));
-    b.setAttribute("aria-pressed", String(!was)); type = was ? null : b.dataset.t;
-  });
+  // Workout types: the usual ones, then your own saved activities, then "Other" to type something new.
+  let other = false;
+  const ownActs = () => (S.me.acts || []).filter((x) => !TYPES.some(([n]) => n.toLowerCase() === x.toLowerCase()));
+  const paintTypes = () => {
+    const row = $("#ctypes", cam), x = row.scrollLeft;
+    row.innerHTML = `<button class="opt" aria-pressed="${other}" id="cot">${ic("plus")}Other</button>`
+      + [...ownActs().map((n) => [n, typeIcon(n)]), ...TYPES].map(([n, i]) => `<button class="opt" aria-pressed="${n === type && !other}" data-t="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("");
+    row.scrollLeft = x;
+    cam.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { const was = type === b.dataset.t && !other; other = false; type = was ? null : b.dataset.t; $("#cother", cam).classList.add("hide"); paintTypes(); });
+    $("#cot", cam).onclick = () => { other = !other; if (other) type = null; $("#cother", cam).classList.toggle("hide", !other); paintTypes(); if (other) $("#cain", cam).focus(); };
+  };
+  const paintSave = () => {
+    const t = $("#cain", cam).value.trim(), saved = (S.me.acts || []).some((x) => x.toLowerCase() === t.toLowerCase()) || TYPES.some(([n]) => n.toLowerCase() === t.toLowerCase());
+    $("#csave", cam).innerHTML = t && !saved ? `<button type="button" class="linkbtn" id="cadd" style="margin:0 0 8px;color:#fff">${ic("plus")}Save “${esc(t)}” to my activities for next time</button>` : "";
+    const b = $("#cadd", cam); if (b) b.onclick = async () => {
+      b.disabled = true;
+      try { const r = await api("me/acts", { body: { add: t } }); S.me.acts = r.acts; type = r.acts.find((x) => x.toLowerCase() === t.toLowerCase()) || t; other = false; $("#cain", cam).value = ""; $("#cother", cam).classList.add("hide"); paintTypes(); $("#ctypes", cam).scrollLeft = 0; paintSave(); toast(`${t} saved for next time`); }
+      catch (e) { toast(e.message); b.disabled = false; }
+    };
+  };
+  $("#cain", cam).oninput = paintSave;
+  paintTypes();
   cam.querySelectorAll("[data-tag]").forEach((b) => b.onclick = () => b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"));
   $("#pbt", cam).onclick = (e) => { const on = e.currentTarget.getAttribute("aria-pressed") !== "true"; e.currentTarget.setAttribute("aria-pressed", on); $("#pbin", cam).classList.toggle("hide", !on); if (on) $("#pbin", cam).focus(); };
   cam.querySelector('[data-c="retake"]').onclick = () => { closeCam(); openCamera(); };
@@ -822,7 +847,9 @@ function compose(photo, takenAt, cam, closeCam, restart) {
       const tags = [...cam.querySelectorAll('[data-tag][aria-pressed="true"]')].map((x) => x.dataset.tag);
       const pb = $("#pbt", cam).getAttribute("aria-pressed") === "true" ? $("#pbin", cam).value.trim() : "";
       if ($("#pbt", cam).getAttribute("aria-pressed") === "true" && !pb) throw new Error("Say what your PB was, or turn PB off");
-      const r = await api("workouts", { body: { activity: type || "", note: $("#cap", cam).value, photo, date, takenAt, tags, pb } });
+      const activity = other ? $("#cain", cam).value.trim() : type || "";
+      if (other && !activity) throw new Error("Type what you did, or pick one of the types");
+      const r = await api("workouts", { body: { activity, note: $("#cap", cam).value, photo, date, takenAt, tags, pb } });
       closeCam(); toast(r.workout.status === "approved" ? "Posted 🔥" : "Posted. Waiting for the squad");
       tab = "feed"; history.replaceState(null, "", "#feed"); await load(); window.scrollTo(0, 0);
     } catch (err) { $("#err", cam).textContent = err.message; btn.disabled = false; btn.classList.remove("busy"); }
