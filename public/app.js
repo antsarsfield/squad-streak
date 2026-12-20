@@ -793,10 +793,13 @@ function compose(photo, takenAt, cam, closeCam, restart) {
   };
 }
 
+// Standard activities everyone sees; anything else each person adds to their own list.
+const STANDARD = ["Running", "Gym", "Walking"];
 function openEvent(prefill = "") {
   sheet(`<h2>Suggest a session</h2>
-    <div class="types wrapit" id="et">${TYPES.slice(3).concat([["Gym", "dumbbell"]]).map(([n, i], k) => `<button type="button" class="opt" aria-pressed="${k === 0}" data-a="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("")}</div>
-    <div class="fld"><input class="in" id="eo" maxlength="40" placeholder="Or type something else" aria-label="Activity" value="${esc(prefill)}"></div>
+    <div class="types wrapit" id="et"></div>
+    <div class="fld"><input class="in" id="eo" maxlength="30" placeholder="Something else? Type it here" aria-label="Activity" value="${esc(prefill)}"></div>
+    <div id="esave"></div>
     <div class="grid2 fld"><div><label class="f" for="ed">Date</label><input class="in" id="ed" type="date" min="${S.today}" value="${addDays(S.today, 1)}"></div><div><label class="f" for="etm">Time</label><input class="in" id="etm" type="time" value="19:00"></div></div>
     <div class="fld"><input class="in" id="ep" maxlength="80" placeholder="Where (optional)" aria-label="Where"></div>
     <div class="fld"><input class="in" id="en" maxlength="280" placeholder="Note (optional)" aria-label="Note"></div>
@@ -804,12 +807,37 @@ function openEvent(prefill = "") {
     <p class="err" id="eerr"></p>
     <button class="btn pri full" id="esend">Send to the squad</button>
     <p class="mute small" style="margin-top:8px;text-align:center">Everyone gets a notification, then a reminder every hour until they reply.</p>`, (el, close) => {
-    let a = TYPES[3][0];
+    let a = prefill ? "" : STANDARD[0];
+    const list = () => [...STANDARD, ...(S.me.acts || []).filter((x) => !STANDARD.some((y) => y.toLowerCase() === x.toLowerCase()))];
+    const inList = (t) => list().some((x) => x.toLowerCase() === t.toLowerCase());
+    const chips = () => {
+      $("#et", el).innerHTML = list().map((n) => {
+        const own = !STANDARD.includes(n);
+        return `<span class="optw"><button type="button" class="opt ${own ? "own" : ""}" aria-pressed="${n === a}" data-a="${esc(n)}">${ic(typeIcon(n))}${esc(n)}</button>${own ? `<button type="button" class="optx" data-rm="${esc(n)}" aria-label="Remove ${esc(n)} from your list">${ic("x")}</button>` : ""}</span>`;
+      }).join("");
+      el.querySelectorAll("[data-a]").forEach((b) => b.onclick = () => { a = b.dataset.a; $("#eo", el).value = ""; chips(); saveBtn(); });
+      el.querySelectorAll("[data-rm]").forEach((b) => b.onclick = async () => {
+        try { const r = await api("me/acts", { body: { remove: b.dataset.rm } }); S.me.acts = r.acts; if (a === b.dataset.rm) a = STANDARD[0]; chips(); toast("Removed from your list"); } catch (e) { toast(e.message); }
+      });
+    };
+    // Typing something new offers to save it to your list for next time
+    const saveBtn = () => {
+      const t = $("#eo", el).value.trim();
+      $("#esave", el).innerHTML = t && !inList(t) ? `<button type="button" class="linkbtn" id="eadd" style="margin-top:8px">${ic("plus")}Add “${esc(t)}” to my activities</button>` : "";
+      const b = $("#eadd", el); if (b) b.onclick = async () => {
+        b.disabled = true;
+        try { const r = await api("me/acts", { body: { add: t } }); S.me.acts = r.acts; a = r.acts.find((x) => x.toLowerCase() === t.toLowerCase()) || t; $("#eo", el).value = ""; chips(); saveBtn(); toast(`Added ${t} to your activities`); }
+        catch (e) { toast(e.message); b.disabled = false; }
+      };
+    };
+    $("#eo", el).oninput = () => { const t = $("#eo", el).value.trim(); if (t) { a = ""; chips(); } else if (!a) { a = STANDARD[0]; chips(); } saveBtn(); };
+    chips(); saveBtn();
     $("#erep", el).onclick = (ev) => ev.currentTarget.setAttribute("aria-checked", ev.currentTarget.getAttribute("aria-checked") !== "true");
-    el.querySelectorAll("[data-a]").forEach((b) => b.onclick = () => { el.querySelectorAll("[data-a]").forEach((x) => x.setAttribute("aria-pressed", x === b)); a = b.dataset.a; $("#eo", el).value = ""; });
     $("#esend", el).onclick = async (e) => {
-      const btn = e.currentTarget; btn.disabled = true;
+      const btn = e.currentTarget;
       const activity = $("#eo", el).value.trim() || a;
+      if (!activity) { $("#eerr", el).textContent = "Pick or type an activity"; return; }
+      btn.disabled = true;
       try { await api("events", { body: { activity, date: $("#ed", el).value, time: $("#etm", el).value, place: $("#ep", el).value, note: $("#en", el).value, repeat: $("#erep", el).getAttribute("aria-checked") === "true" ? "weekly" : "" } }); close(); toast("Sent to the squad"); await load(); }
       catch (err) { $("#eerr", el).textContent = err.message; btn.disabled = false; }
     };

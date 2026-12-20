@@ -242,6 +242,21 @@ async function route(req, ctx) {
   const isAdmin = u.role === "admin";
 
   if (parts[0] === "me" && m === "GET") return json({ user: pubMember(u) });
+  // Each person's own list of activities for "Suggest a session" (on top of the standard ones)
+  if (parts[0] === "me" && parts[1] === "acts" && m === "POST") {
+    const b = await readBody(req);
+    const add = str(b.add, 30), remove = str(b.remove, 30);
+    let acts = [], full = false;
+    await update(users(), "u:" + u.username, (cur) => {
+      if (!cur) return undefined;
+      acts = (cur.acts || []).filter((x) => !remove || x.toLowerCase() !== remove.toLowerCase());
+      if (add && !acts.some((x) => x.toLowerCase() === add.toLowerCase())) acts.push(add);
+      if (acts.length > 20) { full = true; return undefined; }
+      return { ...cur, acts };
+    });
+    if (full) return fail(400, "You can save up to 20 activities");
+    return json({ acts });
+  }
 
   /* ----- everything the app needs on load ----- */
   if (parts[0] === "state" && m === "GET") {
@@ -253,7 +268,7 @@ async function route(req, ctx) {
     const group = await groupStreakInfo(members.map((x) => x.username), days, holidays, today, cfg.restDays);
     const cutoff = addDays(today, -14);
     return json({
-      me: pubMember(u), today, cfg,
+      me: { ...pubMember(u), acts: u.acts || [] }, today, cfg,
       members: members.map(pubMember),
       workouts, holidays: holidays.sort((a, b) => (a.from < b.from ? 1 : -1)),
       events: events.filter((e) => e.date >= cutoff).sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)),

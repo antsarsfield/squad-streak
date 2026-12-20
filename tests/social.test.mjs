@@ -153,3 +153,14 @@ test("social features", async () => {
   const recap = st.cards.find((c) => c.kind === "recap");
   assert.ok(recap); assert.deepEqual(recap.top, ["ben"]); assert.equal(recap.photo.user, "ben");
 });
+
+test("each person keeps their own activity list for suggesting sessions", async () => {
+  await call("a", "POST", "login", { username: "anthony", password: "adminpass1" });
+  const add = async (body) => (await call("a", "POST", "me/acts", body)).body.acts;
+  assert.deepEqual(await add({ add: "Padel" }), ["Padel"]);
+  assert.deepEqual(await add({ add: "padel" }), ["Padel"], "no duplicates, any case");
+  assert.deepEqual(await add({ add: "Football" }), ["Padel", "Football"]);
+  assert.deepEqual(await add({ remove: "PADEL" }), ["Football"]);
+  assert.deepEqual((await call("a", "GET", "state")).body.me.acts, ["Football"]);
+  assert.deepEqual((await call("b", "GET", "state")).body.me.acts, [], "lists are per person");
+});

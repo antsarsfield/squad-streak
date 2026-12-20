@@ -405,6 +405,13 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 .snav.l{left:0}.snav.r{right:0}
 
 
+
+/* suggest a session: your own activities */
+.optw{position:relative;display:inline-flex}
+.opt.own{padding-right:34px}
+.optx{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:99px;border:0;background:transparent;color:var(--mute);display:grid;place-items:center;padding:0}
+.optx .i{width:14px;height:14px}
+.opt[aria-pressed=true]+.optx{color:var(--onOr)}
 /* profile posts */
 .pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;border-radius:12px;overflow:hidden}
 .pg{position:relative;aspect-ratio:1;border:0;padding:0;background:var(--card2);overflow:hidden}
