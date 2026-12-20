@@ -277,16 +277,28 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 .vstate{display:flex;align-items:center;gap:4px;font-size:13px;font-weight:600;margin-top:2px}
 .vstate .i{width:14px;height:14px}
 .vstate.approved{color:var(--grText)}.vstate.denied{color:var(--redText)}
-.soc{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:8px}
-.reacts{display:flex;gap:4px;flex-wrap:wrap}
-.rx{display:inline-flex;align-items:center;gap:3px;min-width:44px;height:38px;padding:0 9px;border-radius:99px;border:1.5px solid var(--line);background:none;font-size:18px;color:var(--ink);justify-content:center}
-.rx small{font:700 13px/1 var(--body);color:var(--mute)}
-.rx.on{border-color:var(--or);background:color-mix(in srgb,var(--or) 16%,transparent)}
-.rx.on small{color:var(--orText)}
-.rx.cm .i{width:20px;height:20px}
+.soc{display:flex;align-items:center;gap:2px;margin:4px 0 0 -10px}
+.soc.slim{margin:0;flex:none}
+.kudos{display:inline-flex;align-items:center;gap:4px;min-width:44px;height:44px;padding:0 10px;border:0;background:none;color:var(--ink);font-size:22px;border-radius:12px;-webkit-touch-callout:none;user-select:none}
+.kudos .i{width:24px;height:24px}
+.kudos small{font:600 14px/1 var(--body);color:var(--mute)}
+.kudos.on{animation:pop .25s ease-out}
+@keyframes pop{50%{transform:scale(1.25)}}
+.rsum{margin-left:auto;background:none;border:0;color:var(--mute);font-size:15px;display:flex;align-items:center;gap:4px;min-height:44px;padding:0 4px}
+.rsum small{font-weight:600;font-size:14px}
+.soc.slim .rsum{margin-left:0}
+.pick{display:flex;justify-content:space-between;gap:6px;margin-bottom:16px}
+.pick button{flex:1;height:60px;font-size:30px;border-radius:16px;border:1.5px solid var(--line);background:var(--card2)}
+.pick button.on{border-color:var(--or);background:color-mix(in srgb,var(--or) 18%,var(--card2))}
+.who-r{display:grid;gap:10px}
+.big-e{font-size:22px}
+.cele-row{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.cele-row .emo{width:44px;height:44px;font-size:26px;border-radius:14px}
+.cele-txt{flex:1;min-width:0}
+.cele-row .ct{font-size:15px}
 .peek{display:flex;flex-direction:column;gap:2px;background:none;border:0;padding:6px 0 0;text-align:left;color:var(--ink);font-size:14px;width:100%}
 .peek span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.celebrate,.recap{margin:12px 16px}
+.recap{margin:12px 16px}
 .cele{display:flex;align-items:center;gap:14px}
 .emo{font-size:40px;line-height:1;width:64px;height:64px;border-radius:18px;display:grid;place-items:center;background:color-mix(in srgb,var(--or) 14%,var(--card2));flex:none}
 .ct{font-weight:700;font-size:17px;line-height:1.25}

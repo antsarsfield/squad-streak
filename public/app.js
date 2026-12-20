@@ -115,6 +115,14 @@ function bind() {
   on("[data-ev]", evAction);
   on("[data-who]", (b) => openFriend(b.dataset.who));
   on("[data-react]", react);
+  on("[data-who-reacted]", (b) => openReactions(...b.dataset.whoReacted.split("|")));
+  app.querySelectorAll("[data-react]").forEach((b) => {
+    let t = null;
+    const startHold = () => { t = setTimeout(() => { b.dataset.held = "1"; openReactions(...b.dataset.react.split("|")); }, 450); };
+    const stopHold = () => clearTimeout(t);
+    b.addEventListener("pointerdown", startHold); ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => b.addEventListener(ev, stopHold));
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+  });
   on("[data-comments]", (b) => openComments(...b.dataset.comments.split("|")));
   on("[data-nudge]", (b) => act(b, () => api("nudge/" + b.dataset.nudge, { body: {} }), "Nudge sent 👊"));
   on("[data-x]", (b) => EXTRA[b.dataset.x](b));
@@ -164,20 +172,22 @@ function timeOffCard(h) {
     ${voteBar("h", h)}
   </article>`;
 }
-// Reactions (Strava's kudos) and comments, on posts and celebration cards.
-function social(kind, it) {
-  const R = it.reactions || {}, mine = R[S.me.username], counts = {};
-  for (const e of Object.values(R)) counts[e] = (counts[e] || 0) + 1;
+// Reactions (Strava's kudos) and comments, kept quiet like Instagram: one 🔥 button and a comment icon.
+// Tap 🔥 to react; press and hold it (or tap the count) to pick another reaction and see who reacted.
+function social(kind, it, slim = false) {
+  const R = it.reactions || {}, mine = R[S.me.username], total = Object.keys(R).length;
+  const top = [...new Set(Object.values(R))].slice(0, 3).join("");
   const n = (it.comments || []).length, last = (it.comments || []).slice(-2);
-  return `<div class="soc">
-    <div class="reacts">${REACTIONS.map((e) => `<button class="rx ${mine === e ? "on" : ""}" data-react="${kind}|${it.id}|${e}" aria-label="React ${e}" aria-pressed="${mine === e}">${e}${counts[e] ? `<small>${counts[e]}</small>` : ""}</button>`).join("")}</div>
-    <button class="rx cm" data-comments="${kind}|${it.id}" aria-label="Comments (${n})">${ic("message-circle")}${n ? `<small>${n}</small>` : ""}</button>
+  return `<div class="soc ${slim ? "slim" : ""}">
+    <button class="kudos ${mine ? "on" : ""}" data-react="${kind}|${it.id}" aria-label="${mine ? "Remove your reaction" : "React"}" aria-pressed="${!!mine}">${mine || ic("flame")}</button>
+    <button class="kudos" data-comments="${kind}|${it.id}" aria-label="Comments">${ic("message-circle")}${n ? `<small>${n}</small>` : ""}</button>
+    ${total ? `<button class="rsum" data-who-reacted="${kind}|${it.id}" aria-label="${total} reaction${total > 1 ? "s" : ""}">${top} <small>${total}</small></button>` : ""}
   </div>
-  ${last.length ? `<button class="peek" data-comments="${kind}|${it.id}">${n > 2 ? `<span class="mute">View all ${n} comments</span>` : ""}${last.map((c) => `<span><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</span>`).join("")}</button>` : ""}`;
+  ${!slim && last.length ? `<button class="peek" data-comments="${kind}|${it.id}">${n > 2 ? `<span class="mute">View all ${n} comments</span>` : ""}${last.map((c) => `<span><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</span>`).join("")}</button>` : ""}`;
 }
 function milestoneCard(c) {
   const b = BADGES[c.badge] || { e: "🎉" };
-  return `<article class="card celebrate"><div class="cele"><span class="emo" aria-hidden="true">${b.e}</span><div><p class="ct">${esc(c.text)}</p><p class="mute small">${b.t || ""} · ${ago(c.created)}</p></div></div>${social("m", c)}</article>`;
+  return `<article class="cele-row"><span class="emo" aria-hidden="true">${b.e}</span><div class="cele-txt"><p class="ct">${esc(c.text)}</p><p class="mute small">${ago(c.created)}</p></div>${social("m", c, true)}</article>`;
 }
 function recapCard(c) {
   const nm = (u) => (u === S.me.username ? "You" : member(u).name);
@@ -194,14 +204,26 @@ function recapCard(c) {
     ${social("m", c)}
   </article>`;
 }
-async function react(b) {
-  const [kind, id, e] = b.dataset.react.split("|");
-  const it = kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id);
-  if (!it) return;
-  const next = (it.reactions || {})[S.me.username] === e ? null : e;
-  it.reactions = { ...(it.reactions || {}) }; if (next) it.reactions[S.me.username] = next; else delete it.reactions[S.me.username];
+const findItem = (kind, id) => (kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id));
+async function setReaction(kind, id, e) {
+  const it = findItem(kind, id); if (!it) return;
+  it.reactions = { ...(it.reactions || {}) }; if (e) it.reactions[S.me.username] = e; else delete it.reactions[S.me.username];
   render();
-  try { const r = await api(`react/${kind}/${id}`, { body: { e: next } }); it.reactions = r.reactions; } catch (err) { toast(err.message); await load(); }
+  try { const r = await api(`react/${kind}/${id}`, { body: { e } }); it.reactions = r.reactions; } catch (err) { toast(err.message); await load(); }
+}
+function react(b) {
+  if (b.dataset.held) { delete b.dataset.held; return; }
+  const [kind, id] = b.dataset.react.split("|"), it = findItem(kind, id);
+  setReaction(kind, id, it && (it.reactions || {})[S.me.username] ? null : "🔥");
+}
+function openReactions(kind, id) {
+  const it = findItem(kind, id); if (!it) return;
+  const R = it.reactions || {}, mine = R[S.me.username];
+  sheet(`<h2>Reactions</h2>
+    <div class="pick">${REACTIONS.map((e) => `<button class="${mine === e ? "on" : ""}" data-pick="${e}" aria-label="React ${e}" aria-pressed="${mine === e}">${e}</button>`).join("")}</div>
+    ${Object.keys(R).length ? `<div class="who-r">${Object.entries(R).map(([u, e]) => `<div class="row">${avatar(u, "s")}<span style="flex:1">${esc(nameOf(u))}</span><span class="big-e">${e}</span></div>`).join("")}</div>` : `<p class="mute">No reactions yet.</p>`}`, (el, close) => {
+    el.querySelectorAll("[data-pick]").forEach((x) => x.onclick = () => { close(); setReaction(kind, id, mine === x.dataset.pick ? null : x.dataset.pick); });
+  });
 }
 function openComments(kind, id) {
   const it = kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id);
