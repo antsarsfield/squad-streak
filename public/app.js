@@ -250,7 +250,7 @@ function eventCard(e) {
       <div class="resp">
         ${going.map((u) => `<span class="chip ok">${ic("check")}${esc(nameOf(u))}</span>`).join("")}
         ${no.map((u) => `<span class="chip no">${ic("x")}${esc(nameOf(u))}</span>`).join("")}
-        ${waiting.length && !past ? `<span class="chip">${waiting.length} not replied</span>` : ""}
+        ${waiting.length && !past ? `<span class="chip" title="They get a reminder every hour until they reply">${waiting.length} not replied · reminded hourly</span>` : ""}
       </div>
     </div></div>
       ${alts.map(([u, x]) => `<div class="alt"><span>${ic("repeat")} <b>${esc(nameOf(u))}</b> ${u === S.me.username ? "suggested" : "suggests"} ${dayLabel(x.date)}${x.time ? " at " + esc(x.time) : ""}${x.note ? ": " + esc(x.note) : ""}</span>${canMove && !past ? `<button class="btn sm" data-ev="move|${e.id}|${x.date}|${esc(x.time || "")}">Move to this</button>` : ""}</div>`).join("")}

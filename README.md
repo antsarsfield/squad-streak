@@ -12,7 +12,7 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 - **Approvals:** everyone else sees the post under *Needs your vote* and taps Approve or Deny (with an optional reason). You can't vote on your own posts. By default one approval approves a post; the admin can change this.
 - **Streaks:** your streak counts consecutive days that each have an approved workout, an approved holiday, or one of the week's allowed rest days (default 1 per Monday–Sunday week). Today never breaks a streak until it's over. The Streaks tab shows the leaderboard (current, best, workouts this week, today's status) and your last 5 weeks as a calendar.
 - **Holidays and breaks:** holiday, sick, injury or other, for up to 21 days at a time. The squad approves them like workouts.
-- **Plans:** suggest an activity for a date, time and place. Everyone else answers *I'm in*, *Can't go* or *Another time* (with their own date and time). The person who suggested it can move the session to a suggested time, which asks everyone again.
+- **Plans:** suggest an activity for a date, time and place. Everyone else answers *I'm in*, *Can't go* or *Another time* (with their own date and time). The person who suggested it can move the session to a suggested time, which asks everyone again. Everyone else gets a notification straight away, then a reminder every hour until they reply in any way. Reminders stop when the session starts or is cancelled, and pause from 22:00 to 08:00.
 - **Notifications (optional):** new posts to approve, results, new plans, changed or cancelled plans, and a daily "streak at risk" nudge (default 19:00) if you haven't logged. On iPhone, add the app to the Home Screen first.
 - **Admin:** add members, reset passwords, disable, delete or make admin, and set the rules: approvals needed, rest days per week, how many days back you can log, and the longest holiday.
 
@@ -31,7 +31,7 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 3. **Deploys → Trigger deploy**, open the site and log in.
 4. **Me → Admin → Add a member** for each friend, then send them their username and password.
 
-Netlify's free tier is plenty for a group of friends. The hourly reminder is a scheduled function (about 720 calls a month).
+Netlify's free tier is plenty for a group of friends. Reminders run as a scheduled function every 15 minutes (about 2,900 calls a month).
 
 ## Run it locally
 
@@ -49,7 +49,7 @@ npm test        # streak rules + a full API run against a local Blobs store
 | `public/app.js` | The app: feed, voting, streaks, plans, holidays, account, admin |
 | `public/streak.js` | Streak rules, shared by the app and the tests |
 | `netlify/functions/api.mjs` | The server: logins, workouts, photos, votes, holidays, plans, push, admin |
-| `netlify/functions/reminders.mjs` | Hourly "streak at risk" nudges |
+| `netlify/functions/reminders.mjs` | Hourly reminders for unanswered plans, and the daily "streak at risk" nudge |
 | `netlify/lib/core.mjs` | Storage, approval rule, dates, safe concurrent updates |
 | `netlify/lib/push.mjs` | Web Push with Node's built-in crypto (no extra packages) |
 | `scripts/dev.mjs` | Local server with a local Blobs store |

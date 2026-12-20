@@ -338,10 +338,12 @@ async function route(req, ctx) {
       id: rid(), by: u.username, activity, date, time, place: str(b.place, 80), note: str(b.note, 280),
       created: Date.now(), responses: { [u.username]: { r: "going", at: Date.now() } }, history: [],
     };
-    await items().setJSON("e/" + e.id, e);
     const members = await activeMembers();
-    ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
-      title: `${u.name || u.username} suggested ${activity}`, body: `${date}${time ? " at " + time : ""}${e.place ? " · " + e.place : ""}. Are you in?`, url: "/#plans", tag: "e-" + e.id,
+    const others = members.filter((x) => x.username !== u.username).map((x) => x.username);
+    e.pings = Object.fromEntries(others.map((n) => [n, Date.now()])); // reminders/hour until each replies
+    await items().setJSON("e/" + e.id, e);
+    ctx.later(notify(others, {
+      title: `${u.name || u.username} suggested ${activity}. Are you in?`, body: `${date}${time ? " at " + time : ""}${e.place ? " · " + e.place : ""}. Tap to reply.`, url: "/#plans", tag: "e-" + e.id, renotify: true, sticky: true,
     }));
     return json({ event: e });
   }
@@ -383,11 +385,13 @@ async function route(req, ctx) {
         // anyone who suggested exactly this slot is now going
         for (const [n, x] of Object.entries(cur.responses || {})) if (x.r === "alt" && x.date === cur.date && (x.time || "") === cur.time) next[n] = { r: "going", at: Date.now() };
         cur.responses = next;
+        cur.pings = {}; // everyone who hasn't re-answered gets chased again from now
         return cur;
       });
       const members = await activeMembers();
+      await update(items(), key, (cur) => { if (!cur) return undefined; for (const m of members) if (!cur.responses[m.username]) cur.pings[m.username] = Date.now(); return cur; });
       ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
-        title: `${e.activity} moved`, body: `Now ${e.date}${e.time ? " at " + e.time : ""}. Are you still in?`, url: "/#plans", tag: "e-" + e.id,
+        title: `${e.activity} moved`, body: `Now ${e.date}${e.time ? " at " + e.time : ""}. Are you still in?`, url: "/#plans", tag: "e-" + e.id, renotify: true, sticky: true,
       }));
       return json({ event: e });
     }

@@ -89,6 +89,26 @@ test("full flow", async () => {
   assert.equal(moved.responses.cal.r, "going");
   assert.equal(moved.responses.ben, undefined);
 
+  // plan chasers: hourly reminders until each person replies
+  const { runPlanChasers, dueChasers } = await import("../netlify/functions/reminders.mjs");
+  const in2 = new Date(Date.parse(today) + 2 * 86400e3).toISOString().slice(0, 10);
+  const e2 = (await call("b", "POST", "events", { activity: "Badminton", date: in2, time: "19:00" })).body.event;
+  assert.ok(e2.pings.anthony && e2.pings.cal && !e2.pings.ben);
+  const sent = [];
+  const fake = async (u, msg) => { sent.push([u, msg.title]); return 1; };
+  const noon = Date.parse(new Date(Date.parse(today) + 86400e3).toISOString().slice(0, 10) + "T12:00:00Z"); // UK noon tomorrow
+  await runPlanChasers(noon, fake);
+  const chased = sent.filter(([, t]) => t.includes("Badminton")).map(([u]) => u).sort();
+  assert.deepEqual(chased, ["anthony", "cal"]);
+  sent.length = 0; await runPlanChasers(noon + 30 * 60e3, fake);
+  assert.equal(sent.filter(([, t]) => t.includes("Badminton")).length, 0); // not again within the hour
+  await call("c", "POST", `events/${e2.id}/respond`, { r: "no" });
+  sent.length = 0; await runPlanChasers(noon + 61 * 60e3, fake);
+  assert.deepEqual(sent.filter(([, t]) => t.includes("Badminton")).map(([u]) => u), ["anthony"]); // cal replied, so stops
+  sent.length = 0; await runPlanChasers(Date.parse(new Date(Date.parse(today) + 86400e3).toISOString().slice(0, 10) + "T23:30:00Z"), fake);
+  assert.equal(sent.length, 0); // quiet hours
+  assert.deepEqual(dueChasers({ ...e2, date: "2000-01-01" }, ["anthony"], Date.now(), "2026-01-01 00:00"), []); // past sessions stop
+
   // delete own workout clears the day
   assert.equal((await call("b", "DELETE", `workouts/${w2.id}`)).status, 403);
   assert.equal((await call("a", "DELETE", `workouts/${w2.id}`)).status, 200);

@@ -10,6 +10,8 @@ self.addEventListener("push", (e) => {
   e.waitUntil(self.registration.showNotification(m.title || "Squad Streak", {
     body: m.body || "", icon: "/icons/icon-192.png", badge: "/icons/icon-192.png",
     tag: m.tag || "ss", data: { url: m.url || "/" },
+    renotify: !!m.renotify,        // buzz again even when it replaces an earlier one
+    requireInteraction: !!m.sticky, // stays on screen until tapped, where the phone allows
   }));
 });
 
