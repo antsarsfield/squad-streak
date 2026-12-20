@@ -13,6 +13,8 @@ import {
   update, allUsers, activeMembers, pubMember, decide, setDayCount, allDayIndexes, rid, wKey, WID, ID, notify,
   decideTimeOff, votingClosed, majority, localMinutes, index, PREFS,
 } from "../lib/core.mjs";
+import { allBadges, checkMilestones, groupStreakInfo, createEvent, listItems } from "../lib/social.mjs";
+import { REACTIONS } from "../../public/badges.js";
 
 const MAXAGE = 60 * 60 * 24 * 30; // 30 days
 const UNAME = /^[a-z0-9_.-]{3,32}$/;
@@ -124,12 +126,13 @@ async function castVote(kind, key, u, b, cfg, ctx) {
     if (after === "approved") await setDayCount(item.user, item.date, +1);
     if (before === "approved") await setDayCount(item.user, item.date, -1);
   }
+  if (before !== after && after === "approved") ctx.later(checkMilestones(item.user, ctx.later));
   if (before !== after && after !== "pending") {
     const label = kind === "w" ? `${item.activity} post` : `time off (${item.from} to ${item.to})`;
     ctx.later(notify([owner], {
       title: after === "approved" ? "Approved ✅" : "Not approved ❌",
       body: after === "approved" ? `Your ${label} was approved.` : `Your ${label} was turned down.`,
-      url: kind === "w" ? "/#feed" : "/#holidays", tag: "dec-" + item.id,
+      url: kind === "w" ? "/#feed" : "/#timeoff", tag: "dec-" + item.id,
     }));
   }
   return item;
@@ -206,6 +209,29 @@ async function route(req, ctx) {
   }
   if (parts[0] === "logout") return json({ ok: true }, 200, { "set-cookie": sessionCookie(req, "") });
 
+  /* ----- invite links (no login needed) ----- */
+  if (parts[0] === "invite" && m === "GET" && /^[A-Za-z0-9_-]{16,64}$/.test(parts[1] || "")) {
+    const inv = await index().get("inv/" + parts[1], { type: "json" });
+    if (!inv || inv.exp < Date.now()) return fail(404, "This invite link has expired. Ask for a new one.");
+    return json({ group: (await getCfg()).groupName, by: inv.byName });
+  }
+  if (parts[0] === "join" && m === "POST") {
+    if (secret().length < 16) return fail(500, "Server not set up");
+    const b = await readBody(req);
+    const inv = /^[A-Za-z0-9_-]{16,64}$/.test(b.token || "") ? await index().get("inv/" + b.token, { type: "json" }) : null;
+    if (!inv || inv.exp < Date.now()) return fail(404, "This invite link has expired. Ask for a new one.");
+    const name = str(b.username, 40).toLowerCase(), pw = String(b.password || "");
+    if (!UNAME.test(name)) return fail(400, "Username: 3–32 lowercase letters, numbers, dots, dashes or underscores");
+    if (pw.length < 8) return fail(400, "Password: at least 8 characters");
+    if (await getUser(name)) return fail(400, "That username is taken");
+    if ((inv.used || 0) >= 30) return fail(400, "This invite link has been used too many times");
+    const nu = { username: name, name: str(b.name, 30) || name, role: "member", ...newCreds(pw), created: Date.now(), tv: 1, color: await newColor(), invitedBy: inv.by };
+    await putUser(nu);
+    await update(index(), "inv/" + b.token, (cur) => (cur ? { ...cur, used: (cur.used || 0) + 1 } : undefined));
+    ctx.later(notify([inv.by], { title: `${nu.name} joined the squad`, body: "They used your invite link.", url: "/#streaks", tag: "join-" + name }));
+    return json({ user: pubMember(nu) }, 200, { "set-cookie": sessionCookie(req, issue(nu)) });
+  }
+
   const u = await auth(req);
   if (!u) return fail(401, "Please log in");
   const cfg = await getCfg();
@@ -217,17 +243,21 @@ async function route(req, ctx) {
   /* ----- everything the app needs on load ----- */
   if (parts[0] === "state" && m === "GET") {
     await closeExpiredTimeOff();
-    const [members, workouts, holidays, events, days, pushRec] = await Promise.all([
+    const [members, workouts, holidays, events, days, pushRec, badges, cards, challenges, series] = await Promise.all([
       activeMembers(), workoutsFor(monthsBack(today, 2)), listJSON("h/"), listJSON("e/"), allDayIndexes(),
-      pushStore().get(u.username, { type: "json" }),
+      pushStore().get(u.username, { type: "json" }), allBadges(), listItems("m/"), listItems("c/"), listItems("s/"),
     ]);
+    const group = await groupStreakInfo(members.map((x) => x.username), days, holidays, today, cfg.restDays);
     const cutoff = addDays(today, -14);
     return json({
       me: pubMember(u), today, cfg,
       members: members.map(pubMember),
       workouts, holidays: holidays.sort((a, b) => (a.from < b.from ? 1 : -1)),
       events: events.filter((e) => e.date >= cutoff).sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)),
-      days,
+      days, badges, group,
+      cards: cards.filter((c) => c.created > Date.now() - 60 * 864e5).sort((a, b) => b.created - a.created),
+      challenges: challenges.filter((c) => !c.done || c.to >= addDays(today, -21)).sort((a, b) => (a.to < b.to ? -1 : 1)),
+      series: series.filter((x) => x.active),
       push: { subs: (pushRec && pushRec.subs || []).length, prefs: { ...PREFS, ...((pushRec && pushRec.prefs) || {}) } },
     });
   }
@@ -283,7 +313,7 @@ async function route(req, ctx) {
     };
     w.status = decide(w, members.filter((x) => x.username !== u.username).length, cfg);
     await items().setJSON(wKey(w.id), w);
-    if (w.status === "approved") await setDayCount(u.username, date, +1);
+    if (w.status === "approved") { await setDayCount(u.username, date, +1); ctx.later(checkMilestones(u.username, ctx.later)); }
     else ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
       title: `${u.name || u.username} logged ${activity}`, body: "Check the photo and approve it 👀", url: "/#feed", tag: "w-" + w.id,
     }));
@@ -322,7 +352,7 @@ async function route(req, ctx) {
     h.status = decideTimeOff(h, members.filter((x) => x.username !== u.username).length);
     await items().setJSON("h/" + h.id, h);
     if (h.status === "pending") ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
-      title: `${u.name || u.username} asked for time off`, body: `${{ holiday: "Holiday", ill: "Illness", injury: "Injury" }[kind]}, ${from} to ${to}. Vote within 48 hours.`, url: "/#holidays", tag: "h-" + h.id,
+      title: `${u.name || u.username} asked for time off`, body: `${{ holiday: "Holiday", ill: "Illness", injury: "Injury" }[kind]}, ${from} to ${to}. Vote within 48 hours.`, url: "/#timeoff", tag: "h-" + h.id,
     }));
     return json({ holiday: h });
   }
@@ -346,19 +376,102 @@ async function route(req, ctx) {
     if (!activity) return fail(400, "Pick an activity");
     if (!validDate(date) || date < today) return fail(400, "Pick today or a future date");
     if (time && !TIME.test(time)) return fail(400, "Pick a time");
-    const e = {
-      id: rid(), by: u.username, activity, date, time, place: str(b.place, 80), note: str(b.note, 280),
-      created: Date.now(), responses: { [u.username]: { r: "going", at: Date.now() } }, history: [],
-    };
-    const members = await activeMembers();
-    const others = members.filter((x) => x.username !== u.username).map((x) => x.username);
-    e.pings = Object.fromEntries(others.map((n) => [n, Date.now()])); // reminders/hour until each replies
-    await items().setJSON("e/" + e.id, e);
-    ctx.later(notify(others, {
-      title: `${u.name || u.username} suggested ${activity}. Are you in?`, body: `${date}${time ? " at " + time : ""}${e.place ? " · " + e.place : ""}. Tap to reply.`, url: "/#plans", tag: "e-" + e.id, renotify: true, sticky: true,
-    }));
+    const fields = { by: u.username, byName: u.name, activity, date, time, place: str(b.place, 80), note: str(b.note, 280) };
+    let series = null;
+    if (b.repeat === "weekly") {
+      series = { id: rid(), by: u.username, activity, time, place: fields.place, note: fields.note, last: date, active: true, created: Date.now() };
+      await items().setJSON("s/" + series.id, series);
+    }
+    const e = await createEvent({ ...fields, series: series && series.id }, ctx.later);
     return json({ event: e });
   }
+  if (parts[0] === "series" && ID.test(parts[1] || "") && parts[2] === "stop" && m === "POST") {
+    const sr = await items().get("s/" + parts[1], { type: "json" });
+    if (!sr) return fail(404, "Not found");
+    if (sr.by !== u.username && !isAdmin) return fail(403, "Only the person who set it up can stop it");
+    await update(items(), "s/" + sr.id, (cur) => (cur ? { ...cur, active: false } : undefined));
+    return json({ ok: true });
+  }
+
+  /* ----- reactions and comments on posts and milestone cards ----- */
+  if ((parts[0] === "react" || parts[0] === "comments") && ["w", "m"].includes(parts[1])) {
+    const id = parts[2] || "";
+    if (parts[1] === "w" ? !WID.test(id) : !/^[a-z0-9]{6,20}$/.test(id)) return fail(400, "Bad id");
+    const key = parts[1] === "w" ? wKey(id) : "m/" + id;
+    if (parts[0] === "react" && m === "POST") {
+      const b = await readBody(req);
+      const e = b.e === null ? null : REACTIONS.includes(b.e) ? b.e : undefined;
+      if (e === undefined) return fail(400, "Pick a reaction");
+      const it = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        cur.reactions = cur.reactions || {};
+        if (e) cur.reactions[u.username] = e; else delete cur.reactions[u.username];
+        return cur;
+      });
+      return json({ reactions: it.reactions });
+    }
+    if (parts[0] === "comments" && m === "POST" && !parts[3]) {
+      const b = await readBody(req);
+      const text = str(b.text, 300);
+      if (!text) return fail(400, "Write something first");
+      let owner = null;
+      const it = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        cur.comments = [...(cur.comments || []), { id: rid(), user: u.username, text, at: Date.now() }].slice(-200);
+        owner = cur.user; return cur;
+      });
+      const thread = [...new Set([owner, ...it.comments.map((c) => c.user)])].filter((x) => x && x !== u.username);
+      if (thread.length) ctx.later(notify(thread, { title: `${u.name || u.username} commented`, body: text.slice(0, 120), url: "/#feed", tag: "c-" + id }));
+      return json({ comments: it.comments });
+    }
+    if (parts[0] === "comments" && m === "DELETE" && /^[a-z0-9]{6,20}$/.test(parts[3] || "")) {
+      const it = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        const c = (cur.comments || []).find((x) => x.id === parts[3]);
+        if (!c) return undefined;
+        if (c.user !== u.username && !isAdmin) throw Object.assign(new Error("You can only delete your own comments"), { status: 403 });
+        cur.comments = cur.comments.filter((x) => x.id !== parts[3]); return cur;
+      });
+      return json({ comments: (it && it.comments) || [] });
+    }
+  }
+
+  /* ----- challenges ----- */
+  if (parts[0] === "challenges" && m === "POST" && !parts[1]) {
+    const b = await readBody(req);
+    const title = str(b.title, 60), type = b.type === "target" ? "target" : "most";
+    const from = String(b.from || ""), to = String(b.to || ""), target = Math.round(+b.target || 0);
+    if (!title) return fail(400, "Give it a name");
+    if (!validDate(from) || !validDate(to) || to < from) return fail(400, "Pick a start and end date");
+    if (to < today) return fail(400, "The end date has already passed");
+    if (daysBetween(from, to) > 92) return fail(400, "Challenges can last up to 3 months");
+    if (type === "target" && (target < 1 || target > daysBetween(from, to) + 1)) return fail(400, "Pick a target that fits the dates");
+    const c = { id: rid(), by: u.username, title, type, target: type === "target" ? target : null, from, to, created: Date.now(), done: false };
+    await items().setJSON("c/" + c.id, c);
+    const members = await activeMembers();
+    ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
+      title: `New challenge: ${title}`, body: type === "target" ? `Train ${target} days between ${from} and ${to}.` : `Most training days between ${from} and ${to} wins.`, url: "/#streaks", tag: "ch-" + c.id,
+    }));
+    return json({ challenge: c });
+  }
+  if (parts[0] === "challenges" && ID.test(parts[1] || "") && m === "DELETE") {
+    const c = await items().get("c/" + parts[1], { type: "json" });
+    if (!c) return fail(404, "Not found");
+    if (c.by !== u.username && !isAdmin) return fail(403, "Only the person who set it up (or an admin) can remove it");
+    await items().delete("c/" + c.id);
+    return json({ ok: true });
+  }
+
+  /* ----- someone's stats ----- */
+  if (parts[0] === "profile" && m === "GET" && parts[1]) {
+    const t = await getUser(parts[1]);
+    if (!t) return fail(404, "Not found");
+    const all = (await listJSON("w/")).filter((w) => w.user === t.username && w.status === "approved");
+    const types = {};
+    for (const w of all) if (w.activity && w.activity !== "Workout") types[w.activity] = (types[w.activity] || 0) + 1;
+    return json({ posts: all.length, types });
+  }
+
   if (parts[0] === "events" && ID.test(parts[1] || "")) {
     const key = "e/" + parts[1];
     if (parts[2] === "respond" && m === "POST") {
@@ -450,6 +563,20 @@ async function route(req, ctx) {
   /* ----- admin ----- */
   if (parts[0] === "admin") {
     if (!isAdmin) return fail(403, "Admins only");
+    if (parts[1] === "invites") {
+      if (m === "POST") {
+        const token = crypto.randomBytes(18).toString("base64url");
+        const inv = { token, by: u.username, byName: u.name || u.username, exp: Date.now() + 7 * 864e5, used: 0, created: Date.now() };
+        await index().setJSON("inv/" + token, inv);
+        return json({ invite: inv });
+      }
+      if (m === "GET") {
+        const { blobs } = await index().list({ prefix: "inv/" });
+        const list = (await Promise.all(blobs.map((x) => index().get(x.key, { type: "json" })))).filter((x) => x && x.exp > Date.now());
+        return json({ invites: list.sort((a, b) => b.created - a.created) });
+      }
+      if (m === "DELETE" && parts[2]) { await index().delete("inv/" + parts[2]); return json({ ok: true }); }
+    }
     if (parts[1] === "users" && m === "GET" && !parts[2]) {
       const list = await allUsers();
       return json({ users: list.map((x) => ({ ...pubMember(x), disabled: !!x.disabled, lastSeen: x.lastSeen || 0 })).sort((a, b) => a.created - b.created) });

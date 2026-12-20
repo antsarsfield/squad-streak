@@ -39,4 +39,15 @@ export function streak(workoutDays, holidays, today, restDays = 1) {
   return { current: run, best, restLeft: Math.max(0, restDays - rest), todayDone: covered(today) };
 }
 
+// Group streak: days in a row that everyone's streak has been alive, i.e. the shortest current streak.
+export function groupStreak(members, days, holidays, today, restDays = 2) {
+  if (!members.length) return 0;
+  return Math.min(...members.map((u) => streak(days[u] || {}, holidays.filter((h) => h.user === u), today, restDays).current));
+}
+
+// Approved training days per person between two dates (inclusive).
+export function daysIn(dayMap, from, to) {
+  return Object.keys(dayMap || {}).filter((d) => dayMap[d] > 0 && d >= from && d <= to).length;
+}
+
 export const _test = { toN, toS, weekOf };

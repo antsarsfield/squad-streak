@@ -1,5 +1,6 @@
 // Squad Streak front end. Camera-first and simple: Feed, Streaks, (camera), Plans, Me.
-import { streak, coveredDays } from "/streak.js";
+import { streak, coveredDays, daysIn } from "/streak.js";
+import { BADGES, REACTIONS } from "/badges.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = $("#app");
@@ -78,6 +79,7 @@ function route() {
   const h = (location.hash || "#feed").slice(1);
   if (!S) return;
   if (h === "log") { history.replaceState(null, "", "#" + tab); openCamera(); return; }
+  if (h.startsWith("join/")) { history.replaceState(null, "", "#feed"); }
   tab = ["feed", "streaks", "plans", "me", "timeoff", "rules", "admin"].includes(h) ? h : "feed";
   render(); window.scrollTo(0, 0);
 }
@@ -112,6 +114,8 @@ function bind() {
   on("[data-del]", del);
   on("[data-ev]", evAction);
   on("[data-who]", (b) => openFriend(b.dataset.who));
+  on("[data-react]", react);
+  on("[data-comments]", (b) => openComments(...b.dataset.comments.split("|")));
   on("[data-nudge]", (b) => act(b, () => api("nudge/" + b.dataset.nudge, { body: {} }), "Nudge sent 👊"));
   on("[data-x]", (b) => EXTRA[b.dataset.x](b));
   app.querySelectorAll("select[data-x]").forEach((s) => { s.onclick = null; EXTRA[s.dataset.x](s); });
@@ -145,7 +149,8 @@ function post(w) {
       <div class="stat3"><span><small>Workout</small><b>${esc(w.activity || "Workout")}</b></span><span><small>Taken</small><b>${new Date(w.takenAt || w.created).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" })}</b></span>
         <span><small>Streak</small><b class="fire">${ic("flame")}${w.status === "approved" ? streak(S.days[w.user] || {}, S.holidays.filter((h) => h.user === w.user), w.date, S.cfg.restDays).current : "–"}</b></span></div>
       ${w.note ? `<p class="cap"><b>${esc(nameOf(w.user))}</b> ${esc(w.note)}</p>` : ""}
-      ${voteBar("w", w)}</div>
+      ${w.status === "pending" ? voteBar("w", w) : `<p class="vstate ${w.status}">${w.status === "approved" ? ic("check") + "Approved" : ic("x") + "Not approved"}${Object.values(w.votes || {}).some((x) => x.reason) ? ": " + esc(Object.values(w.votes).filter((x) => x.reason).map((x) => x.reason).join(", ")) : ""}</p>`}
+      ${social("w", w)}</div>
   </article>`;
 }
 function timeOffCard(h) {
@@ -159,6 +164,63 @@ function timeOffCard(h) {
     ${voteBar("h", h)}
   </article>`;
 }
+// Reactions (Strava's kudos) and comments, on posts and celebration cards.
+function social(kind, it) {
+  const R = it.reactions || {}, mine = R[S.me.username], counts = {};
+  for (const e of Object.values(R)) counts[e] = (counts[e] || 0) + 1;
+  const n = (it.comments || []).length, last = (it.comments || []).slice(-2);
+  return `<div class="soc">
+    <div class="reacts">${REACTIONS.map((e) => `<button class="rx ${mine === e ? "on" : ""}" data-react="${kind}|${it.id}|${e}" aria-label="React ${e}" aria-pressed="${mine === e}">${e}${counts[e] ? `<small>${counts[e]}</small>` : ""}</button>`).join("")}</div>
+    <button class="rx cm" data-comments="${kind}|${it.id}" aria-label="Comments (${n})">${ic("message-circle")}${n ? `<small>${n}</small>` : ""}</button>
+  </div>
+  ${last.length ? `<button class="peek" data-comments="${kind}|${it.id}">${n > 2 ? `<span class="mute">View all ${n} comments</span>` : ""}${last.map((c) => `<span><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</span>`).join("")}</button>` : ""}`;
+}
+function milestoneCard(c) {
+  const b = BADGES[c.badge] || { e: "🎉" };
+  return `<article class="card celebrate"><div class="cele"><span class="emo" aria-hidden="true">${b.e}</span><div><p class="ct">${esc(c.text)}</p><p class="mute small">${b.t || ""} · ${ago(c.created)}</p></div></div>${social("m", c)}</article>`;
+}
+function recapCard(c) {
+  const nm = (u) => (u === S.me.username ? "You" : member(u).name);
+  const wk = new Date(c.week + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  return `<article class="card recap">
+    <p class="mute small">Week of ${wk}</p><h3>Your week</h3>
+    <div class="rrows">${c.rows.map((r) => `<div class="rr">${avatar(r.user, "s")}<span>${esc(nm(r.user))}</span><span class="dots">${Array.from({ length: 7 }, (_, i) => `<i class="${i < r.days ? "on" : ""}"></i>`).join("")}</span><b>${r.days}</b></div>`).join("")}</div>
+    <div class="rstats">
+      ${c.top.length ? `<div><small>Trained most</small><b>${c.top.map((u) => esc(nm(u))).join(" & ")}</b></div>` : ""}
+      ${c.longest ? `<div><small>Longest streak</small><b>${esc(nm(c.longest.user))} ${ic("flame")}${c.longest.streak}</b></div>` : ""}
+      <div><small>Squad streak</small><b>${ic("flame")}${c.group}</b></div>
+    </div>
+    ${c.photo ? `<p class="mute small" style="margin-top:12px">Photo of the week · ${esc(nm(c.photo.user))}</p><button class="ph potw" data-photo="${esc(c.photo.photo)}" aria-label="Open photo of the week"><img src="/api/photo/${esc(c.photo.photo)}" alt="Photo of the week" loading="lazy"></button>` : ""}
+    ${social("m", c)}
+  </article>`;
+}
+async function react(b) {
+  const [kind, id, e] = b.dataset.react.split("|");
+  const it = kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id);
+  if (!it) return;
+  const next = (it.reactions || {})[S.me.username] === e ? null : e;
+  it.reactions = { ...(it.reactions || {}) }; if (next) it.reactions[S.me.username] = next; else delete it.reactions[S.me.username];
+  render();
+  try { const r = await api(`react/${kind}/${id}`, { body: { e: next } }); it.reactions = r.reactions; } catch (err) { toast(err.message); await load(); }
+}
+function openComments(kind, id) {
+  const it = kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id);
+  if (!it) return;
+  const list = () => (it.comments || []).length ? (it.comments || []).map((c) => `<div class="cmt">${avatar(c.user, "s")}<div><p><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</p><p class="mute small">${ago(c.at)}${c.user === S.me.username || S.me.role === "admin" ? ` · <button class="linkbtn" data-dc="${c.id}">Delete</button>` : ""}</p></div></div>`).join("") : `<p class="mute">No comments yet. Say something nice.</p>`;
+  sheet(`<h2>Comments</h2><div class="cmts" id="cl">${list()}</div>
+    <div class="row cbar"><input class="in cap-in2" id="ct" maxlength="300" placeholder="Add a comment…" aria-label="Comment"><button class="send" id="cs" aria-label="Send">${ic("check")}</button></div>`, (el) => {
+    const redraw = () => { $("#cl", el).innerHTML = list(); bindDel(); render(); };
+    const bindDel = () => el.querySelectorAll("[data-dc]").forEach((x) => x.onclick = async () => { try { it.comments = (await api(`comments/${kind}/${id}/${x.dataset.dc}`, { method: "DELETE" })).comments; redraw(); } catch (e) { toast(e.message); } });
+    bindDel();
+    const send = async () => {
+      const t = $("#ct", el).value.trim(); if (!t) return;
+      $("#cs", el).disabled = true;
+      try { it.comments = (await api(`comments/${kind}/${id}`, { body: { text: t } })).comments; $("#ct", el).value = ""; redraw(); $("#cl", el).lastElementChild?.scrollIntoView({ block: "nearest" }); }
+      catch (e) { toast(e.message); } finally { $("#cs", el).disabled = false; }
+    };
+    $("#cs", el).onclick = send; $("#ct", el).onkeydown = (e) => { if (e.key === "Enter") send(); };
+  });
+}
 const VIEWS = {};
 VIEWS.feed = () => {
   const todo = needsMyVote();
@@ -169,7 +231,7 @@ VIEWS.feed = () => {
   <div class="stories" aria-label="Today">${order.map(ring).join("")}</div>
   ${todo.length ? `<h2 class="lbl">Needs your vote</h2><div class="feed">${todo.map(([k, x]) => (k === "w" ? post(x) : timeOffCard(x))).join("")}</div><h2 class="lbl">Feed</h2>` : ""}
   ${offs.length ? `<div class="feed">${offs.map(timeOffCard).join("")}</div>` : ""}
-  ${ws.length ? `<div class="feed">${ws.map(post).join("")}</div>
+  ${ws.length || S.cards.length ? `<div class="feed">${[...ws.map((w) => [w.created, post(w)]), ...S.cards.map((c) => [c.created, c.kind === "recap" ? recapCard(c) : milestoneCard(c)])].sort((a, b) => b[0] - a[0]).map((x) => x[1]).join("")}</div>
     <div class="btns" style="margin:16px 0"><button class="btn ghost full" data-x="older">Load older</button></div>`
     : `<div class="empty">${ic("camera")}<h3>No posts yet</h3><p class="mute">Tap the camera to post your first workout.</p></div>`}`;
 };
@@ -197,6 +259,10 @@ VIEWS.streaks = () => {
     ${weekStrip(S.me.username)}
     <p class="mute">${me.restLeft} of ${S.cfg.restDays} rest days left this week</p>
   </section>
+  <div class="card squad"><div class="row sp"><div><small class="mute">Squad streak</small><div class="sq">${ic("flame")}<b>${S.group.current}</b><span class="mute">day${S.group.current === 1 ? "" : "s"}</span></div></div><span class="mute small">Best ${S.group.best}</span></div>
+    <p class="mute small">Days in a row everyone's streak stayed alive.</p></div>
+  <div class="row sp lbl"><span>Challenges</span><button class="btn sm" data-x="newChallenge">${ic("plus")}New</button></div>
+  ${S.challenges.length ? `<div class="stack" style="margin-top:0">${S.challenges.map(challengeCard).join("")}</div>` : `<p class="mute">No challenges yet. Start one, like "most days in January".</p>`}
   <h2 class="lbl">Leaderboard</h2>
   <div class="card board">${rows.map((r, i) => `<div class="r">
     <span class="pos">${i + 1}</span><button class="who" data-who="${esc(r.m.username)}">${avatar(r.m.username)}<span><b>${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
@@ -206,6 +272,20 @@ VIEWS.streaks = () => {
   </div>`).join("")}</div>
   <div class="btns" style="margin-top:12px"><button class="btn full" data-go="rules">${ic("circle-help")}How streaks work</button></div>`;
 };
+function challengeCard(c) {
+  const us = S.members.map((m) => m.username);
+  const rows = (c.done && c.rows) ? c.rows : us.map((u) => ({ user: u, days: daysIn(S.days[u], c.from, c.to < S.today ? c.to : S.today) })).sort((a, b) => b.days - a.days);
+  const max = c.type === "target" ? c.target : Math.max(1, ...rows.map((r) => r.days));
+  const left = Math.round((Date.parse(c.to) - Date.parse(S.today)) / 864e5) + 1;
+  const when = c.done ? "Finished" : c.from > S.today ? `Starts ${dayLabel(c.from)}` : left === 1 ? "Last day" : `${left} days left`;
+  const canDel = c.by === S.me.username || S.me.role === "admin";
+  return `<article class="card chal">
+    <div class="row sp"><div><h3>${esc(c.title)}</h3><p class="mute small">${c.type === "target" ? `Train ${c.target} days` : "Most training days wins"} · ${dayLabel(c.from)} to ${dayLabel(c.to)} · ${when}</p></div>
+    ${canDel && !c.done ? `<button class="iconbtn" data-x="delChallenge" data-id="${c.id}" aria-label="Remove challenge">${ic("trash-2")}</button>` : ""}</div>
+    ${c.done ? `<p class="won">${c.winners && c.winners.length ? `🥇 ${c.winners.map((u) => esc(nameOf(u))).join(", ")}` : "Nobody made it this time"}</p>` : ""}
+    <div class="prog">${rows.map((r) => `<div class="pr">${avatar(r.user, "s")}<div class="pbar"><i style="width:${Math.min(100, (r.days / max) * 100)}%"></i></div><b>${r.days}${c.type === "target" ? "/" + c.target : ""}</b></div>`).join("")}</div>
+  </article>`;
+}
 VIEWS.rules = () => `
   <button class="btn ghost sm back" data-go="streaks">${ic("chevron-left")}Back</button>
   <h2 class="lbl">How streaks work</h2>
@@ -214,6 +294,7 @@ VIEWS.rules = () => `
     <h3>Rest days</h3><p>Up to ${S.cfg.restDays} rest days a week, Monday to Sunday. They're used automatically: if you don't post, a rest day is used. Unused rest days don't carry over, and missing a day once they've run out breaks the streak.</p>
     <h3>Posts</h3><p>Live camera photos only, no uploads from your gallery. The app stamps the date and time on the photo. Adding a caption and workout type is optional. One post counts per day; extra posts just show in the feed. ${S.cfg.need ? `A post needs ${S.cfg.need} approval${S.cfg.need > 1 ? "s" : ""} from the group.` : ""}</p>
     <h3>Warnings</h3><p>At 6pm and 10pm if your streak ends at midnight, when you've used your last rest day, and when your time off is ending. Friends get a heads-up when your streak is at risk so they can nudge you. You can turn each one off in Me, and there's a daily summary if you want it.</p>
+    <h3>Badges and challenges</h3><p>Badges for your first post, 7, 30, 100 and 365-day streaks, 25 and 100 workouts, topping the month and winning challenges. Everyone sees a card in the feed when you earn one. Anyone can start a challenge, either most training days in a period or a target everyone tries to hit. The squad streak counts the days in a row that everyone's streak stayed alive. Every Sunday at 8pm there's a recap of the week.</p>
     <h3>Time off</h3><p>Ask for time off for illness, a holiday or an injury, from 1 to ${Math.min(14, S.cfg.maxHoliday)} days. It needs a majority yes vote from the rest of the group, and voting closes after 48 hours. Approved days protect your streak and don't use up rest days.</p>
   </div>`;
 
@@ -228,7 +309,7 @@ function eventCard(e) {
   return `<article class="card ev-card">
     <div class="ev">
       <div class="dateblk"><div class="m">${d.toLocaleDateString("en-GB", { month: "short", timeZone: "UTC" })}</div><div class="dd">${d.getUTCDate()}</div><div class="wd2">${d.toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })}</div></div>
-      <div><h3>${esc(e.activity)}</h3>
+      <div><h3>${esc(e.activity)}${e.series && S.series.some((x) => x.id === e.series) ? ` <span class="chip">${ic("repeat")}Every ${new Date(e.date + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })}</span>` : ""}</h3>
         <p class="mute">${[e.time && esc(e.time), e.place && esc(e.place), "by " + esc(nameOf(e.by))].filter(Boolean).join(" · ")}</p>
         ${e.note ? `<p class="cap">${esc(e.note)}</p>` : ""}
         <div class="faces">${going.map((u) => `<span class="face y" title="${esc(nameOf(u))} is in">${avatar(u, "s")}</span>`).join("")}${no.map((u) => `<span class="face n" title="${esc(nameOf(u))} can't go">${avatar(u, "s")}</span>`).join("")}
@@ -240,7 +321,7 @@ function eventCard(e) {
       <button class="${mine && mine.r === "going" ? "on y" : ""}" data-ev="going|${e.id}">I'm in</button>
       <button class="${mine && mine.r === "alt" ? "on" : ""}" data-ev="alt|${e.id}">Other time</button>
       <button class="${mine && mine.r === "no" ? "on n" : ""}" data-ev="no|${e.id}">Can't go</button></div>`}
-    ${canMove && !past ? `<button class="btn ghost sm" data-ev="cancel|${e.id}" style="margin-top:6px">${ic("trash-2")}Cancel</button>` : ""}
+    ${canMove && !past ? `<div class="row" style="margin-top:6px"><button class="btn ghost sm" data-ev="cancel|${e.id}">${ic("trash-2")}Cancel${e.series && S.series.some((x) => x.id === e.series) ? " this week" : ""}</button>${e.series && S.series.some((x) => x.id === e.series) ? `<button class="btn ghost sm" data-x="stopSeries" data-id="${e.series}">Stop repeating</button>` : ""}</div>` : ""}
   </article>`;
 }
 VIEWS.plans = () => {
@@ -260,6 +341,7 @@ VIEWS.me = () => {
   return `
   <section class="me-hd">${avatar(S.me.username, "l")}<div><h2>${esc(S.me.name)}</h2><p class="mute">@${esc(S.me.username)}</p></div></section>
   <div class="card list">
+    <button class="li" data-x="myProfile"><span class="row">${ic("trophy")}Your stats and badges</span>${ic("chevron-left", "flip")}</button>
     <button class="li" data-go="timeoff"><span class="row">${ic("plane")}Time off</span>${pend ? `<span class="chip wait">${pend} waiting</span>` : ic("chevron-left", "flip")}</button>
     <button class="li" data-go="rules"><span class="row">${ic("circle-help")}How streaks work</span>${ic("chevron-left", "flip")}</button>
     ${S.me.role === "admin" ? `<button class="li" data-go="admin"><span class="row">${ic("settings")}Admin</span>${ic("chevron-left", "flip")}</button>` : ""}
@@ -290,10 +372,11 @@ VIEWS.timeoff = () => {
   <h2 class="lbl">Yours</h2>${mine.length ? `<div class="stack">${mine.map(timeOffCard).join("")}</div>` : `<p class="mute">None yet.</p>`}
   <h2 class="lbl">Everyone else</h2>${rest.length ? `<div class="stack">${rest.map(timeOffCard).join("")}</div>` : `<p class="mute">None yet.</p>`}`;
 };
-let adminUsers = null;
+let adminUsers = null, invites = null;
 VIEWS.admin = () => {
   if (S.me.role !== "admin") return "";
   if (!adminUsers) api("admin/users").then((d) => { adminUsers = d.users; if (tab === "admin") render(); }).catch((e) => toast(e.message));
+  if (!invites) { invites = []; api("admin/invites").then((d) => { invites = d.invites; if (tab === "admin") render(); }).catch(() => {}); }
   const c = S.cfg;
   return `
   <button class="btn ghost sm back" data-go="me">${ic("chevron-left")}Back</button>
@@ -302,7 +385,13 @@ VIEWS.admin = () => {
     ${(adminUsers || []).map((u) => `<div class="li"><div class="row">${avatar(u.username, "s")}<div><b>${esc(u.name)}</b> ${u.disabled ? '<span class="chip no">Disabled</span>' : ""}${u.role === "admin" ? '<span class="chip">Admin</span>' : ""}<div class="mute">@${esc(u.username)} · seen ${u.lastSeen ? (ago(u.lastSeen) === "now" ? "just now" : ago(u.lastSeen) + " ago") : "never"}</div></div></div>
       ${u.username === S.me.username ? "" : `<select class="in mini" data-x="userAction" data-u="${esc(u.username)}" aria-label="Manage ${esc(u.name)}"><option value="">Manage</option><option value="reset">Reset password</option><option value="${u.disabled ? "enable" : "disable"}">${u.disabled ? "Enable" : "Disable"}</option><option value="${u.role === "admin" ? "member" : "admin"}">${u.role === "admin" ? "Remove admin" : "Make admin"}</option><option value="delete">Delete</option></select>`}</div>`).join("") || `<p class="mute">Loading…</p>`}
   </div>
-  <details class="card" style="margin-top:12px"><summary>${ic("plus")}&nbsp;Add a member</summary>
+  <h2 class="lbl">Invite link</h2>
+  <div class="card">
+    <p class="mute small">Send friends a link and they set up their own login. Links last 7 days.</p>
+    ${(invites || []).map((i) => `<div class="li"><span class="mute small">Expires ${new Date(i.exp).toLocaleDateString("en-GB", { day: "numeric", month: "short" })} · used ${i.used || 0}×</span><span class="row"><button class="btn sm" data-x="showInvite" data-t="${esc(i.token)}">Share</button><button class="btn sm ghost" data-x="revokeInvite" data-t="${esc(i.token)}">Turn off</button></span></div>`).join("")}
+    <button class="btn pri full" data-x="newInvite" style="margin-top:8px">${ic("plus")}Create invite link</button>
+  </div>
+  <details class="card" style="margin-top:12px"><summary>${ic("plus")}&nbsp;Add a member by hand</summary>
     <div class="fld"><label class="f" for="au">Username (they log in with this)</label><input class="in" id="au" autocapitalize="none" autocomplete="off" placeholder="e.g. jamie"></div>
     <div class="fld"><label class="f" for="an">Display name</label><input class="in" id="an" placeholder="Jamie"></div>
     <div class="fld"><label class="f" for="ap">Password (8+ characters, they can change it)</label><input class="in" id="ap" autocomplete="off"></div>
@@ -357,14 +446,31 @@ async function evAction(b) {
     };
   });
 }
+function heatmap(u) {
+  const { workouts, holidays } = coveredDays(S.days[u] || {}, S.holidays.filter((h) => h.user === u));
+  const end = addDays(weekStart(S.today), 6), start = addDays(weekStart(S.today), -7 * 25);
+  let cells = "";
+  for (let d = start; d <= end; d = addDays(d, 1)) cells += `<i class="${workouts.has(d) ? "w" : holidays.has(d) ? "h" : ""} ${d > S.today ? "f" : ""}" title="${d}"></i>`;
+  return `<div class="heat" aria-label="Training over the last 6 months">${cells}</div>`;
+}
 function openFriend(u) {
-  const m = member(u), s = status(u), me = u === S.me.username;
-  sheet(`<div class="friend">${avatar(u, "l")}<h2>${esc(me ? "You" : m.name)}</h2>
+  const m = member(u), s = status(u), me = u === S.me.username, days = S.days[u] || {};
+  const total = Object.values(days).filter((n) => n > 0).length, month = daysIn(days, S.today.slice(0, 7) + "-01", S.today);
+  const byMonth = {}; for (const d of Object.keys(days)) if (days[d] > 0) byMonth[d.slice(0, 7)] = (byMonth[d.slice(0, 7)] || 0) + 1;
+  const bestM = Object.entries(byMonth).sort((a, b) => b[1] - a[1])[0];
+  const earned = S.badges[u] || {};
+  sheet(`<div class="friend">${avatar(u, "l")}<h2>${esc(me ? m.name + " (you)" : m.name)}</h2>
     <div class="big">${ic("flame")}<b>${s.current}</b></div><p class="mute">day streak · best ${s.best}</p>
     ${weekStrip(u)}<p class="mute">${s.restLeft} of ${S.cfg.restDays} rest days left this week</p>
     ${!me && s.atRisk ? `<p class="riskline">Their streak ends at midnight</p>` : ""}
-    ${!me ? `<button class="btn ${s.atRisk ? "pri" : ""} full" id="nudge">👊 Nudge ${esc(m.name)}</button>` : ""}</div>`, (el, close) => {
+    ${!me ? `<button class="btn ${s.atRisk ? "pri" : ""} full" id="nudge">👊 Nudge ${esc(m.name)}</button>` : ""}
+  </div>
+  <div class="pstats"><div><b>${total}</b><small>Workouts</small></div><div><b>${month}</b><small>This month</small></div><div><b>${bestM ? bestM[1] : 0}</b><small>${bestM ? "Best: " + new Date(bestM[0] + "-15").toLocaleDateString("en-GB", bestM[0].slice(0, 4) === S.today.slice(0, 4) ? { month: "short" } : { month: "short", year: "numeric" }) : "Best month"}</small></div><div><b id="fav">…</b><small>Favourite</small></div></div>
+  <h3 class="lbl">Last 6 months</h3>${heatmap(u)}
+  <h3 class="lbl">Badges</h3>
+  <div class="badges">${Object.entries(BADGES).map(([k, b]) => `<div class="bdg ${earned[k] ? "on" : ""}" title="${esc(b.d)}"><span>${b.e}</span><small>${esc(b.t)}${earned[k] && earned[k].n > 1 ? ` ×${earned[k].n}` : ""}</small></div>`).join("")}</div>`, (el, close) => {
     const n = $("#nudge", el); if (n) n.onclick = async () => { n.disabled = true; try { await api("nudge/" + u, { body: {} }); toast("Nudge sent 👊"); close(); } catch (e) { toast(e.message); n.disabled = false; } };
+    api("profile/" + encodeURIComponent(u)).then((p) => { const f = Object.entries(p.types).sort((a, b) => b[1] - a[1])[0]; $("#fav", el).textContent = f ? f[0] : "–"; }).catch(() => { $("#fav", el).textContent = "–"; });
   });
 }
 const EXTRA = {
@@ -378,6 +484,13 @@ const EXTRA = {
     } catch (e) { toast(e.message); b.disabled = false; }
   },
   newEvent: () => openEvent(),
+  newChallenge: () => openChallenge(),
+  delChallenge: (b) => { if (confirm("Remove this challenge?")) act(b, () => api("challenges/" + b.dataset.id, { method: "DELETE" }), "Removed"); },
+  stopSeries: (b) => { if (confirm("Stop repeating this every week? This week's session stays.")) act(b, () => api(`series/${b.dataset.id}/stop`, { body: {} }), "Stopped repeating"); },
+  myProfile: () => openFriend(S.me.username),
+  async newInvite(b) { b.disabled = true; try { const r = await api("admin/invites", { body: {} }); invites = null; showInvite(r.invite.token); render(); } catch (e) { toast(e.message); b.disabled = false; } },
+  showInvite: (b) => showInvite(b.dataset.t),
+  revokeInvite: (b) => act(b, async () => { await api("admin/invites/" + b.dataset.t, { method: "DELETE" }); invites = null; }, "Link turned off"),
   newTimeOff: () => openTimeOff(),
   async push(b) {
     const on = b.getAttribute("aria-checked") === "true";
@@ -519,15 +632,17 @@ function openEvent() {
     <div class="grid2 fld"><div><label class="f" for="ed">Date</label><input class="in" id="ed" type="date" min="${S.today}" value="${addDays(S.today, 1)}"></div><div><label class="f" for="etm">Time</label><input class="in" id="etm" type="time" value="19:00"></div></div>
     <div class="fld"><input class="in" id="ep" maxlength="80" placeholder="Where (optional)" aria-label="Where"></div>
     <div class="fld"><input class="in" id="en" maxlength="280" placeholder="Note (optional)" aria-label="Note"></div>
+    <div class="li" style="min-height:48px"><div><b>Repeat every week</b><div class="mute small">Same day and time, e.g. football every Tuesday</div></div><button class="sw" role="switch" aria-checked="false" id="erep" aria-label="Repeat every week"></button></div>
     <p class="err" id="eerr"></p>
     <button class="btn pri full" id="esend">Send to the squad</button>
     <p class="mute small" style="margin-top:8px;text-align:center">Everyone gets a notification, then a reminder every hour until they reply.</p>`, (el, close) => {
     let a = TYPES[3][0];
+    $("#erep", el).onclick = (ev) => ev.currentTarget.setAttribute("aria-checked", ev.currentTarget.getAttribute("aria-checked") !== "true");
     el.querySelectorAll("[data-a]").forEach((b) => b.onclick = () => { el.querySelectorAll("[data-a]").forEach((x) => x.setAttribute("aria-pressed", x === b)); a = b.dataset.a; $("#eo", el).value = ""; });
     $("#esend", el).onclick = async (e) => {
       const btn = e.currentTarget; btn.disabled = true;
       const activity = $("#eo", el).value.trim() || a;
-      try { await api("events", { body: { activity, date: $("#ed", el).value, time: $("#etm", el).value, place: $("#ep", el).value, note: $("#en", el).value } }); close(); toast("Sent to the squad"); await load(); }
+      try { await api("events", { body: { activity, date: $("#ed", el).value, time: $("#etm", el).value, place: $("#ep", el).value, note: $("#en", el).value, repeat: $("#erep", el).getAttribute("aria-checked") === "true" ? "weekly" : "" } }); close(); toast("Sent to the squad"); await load(); }
       catch (err) { $("#eerr", el).textContent = err.message; btn.disabled = false; }
     };
   });
@@ -551,6 +666,61 @@ function openTimeOff() {
   });
 }
 
+function openChallenge() {
+  const mEnd = new Date(S.today.slice(0, 8) + "01T12:00:00Z"); mEnd.setUTCMonth(mEnd.getUTCMonth() + 1); mEnd.setUTCDate(0);
+  sheet(`<h2>New challenge</h2>
+    <div class="seg" role="group" aria-label="Type" id="ctype"><button class="on" data-ty="most">Most days wins</button><button data-ty="target">Hit a target</button><span></span></div>
+    <div class="fld"><input class="in" id="cti" maxlength="60" placeholder="Name, e.g. Most days in January" aria-label="Challenge name"></div>
+    <div class="grid2 fld"><div><label class="f" for="cf">From</label><input class="in" id="cf" type="date" value="${S.today}"></div><div><label class="f" for="cto">To</label><input class="in" id="cto" type="date" min="${S.today}" value="${mEnd.toISOString().slice(0, 10)}"></div></div>
+    <div class="fld hide" id="ctw"><label class="f" for="ctg">Target training days</label><input class="in" id="ctg" type="number" min="1" max="92" value="12" inputmode="numeric"></div>
+    <p class="mute small" style="margin-top:8px" id="chelp">Whoever trains the most days wins a badge.</p>
+    <p class="err" id="cerr"></p>
+    <button class="btn pri full" id="csend">Start challenge</button>`, (el, close) => {
+    let type = "most";
+    el.querySelector("#ctype").style.gridTemplateColumns = "1fr 1fr";
+    el.querySelectorAll("[data-ty]").forEach((b) => b.onclick = () => {
+      type = b.dataset.ty; el.querySelectorAll("[data-ty]").forEach((x) => x.classList.toggle("on", x === b));
+      $("#ctw", el).classList.toggle("hide", type !== "target");
+      $("#chelp", el).textContent = type === "target" ? "Everyone who hits the target gets a badge." : "Whoever trains the most days wins a badge.";
+    });
+    $("#csend", el).onclick = async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try { await api("challenges", { body: { title: $("#cti", el).value, type, from: $("#cf", el).value, to: $("#cto", el).value, target: +$("#ctg", el).value } }); close(); toast("Challenge started"); await load(); }
+      catch (err) { $("#cerr", el).textContent = err.message; btn.disabled = false; }
+    };
+  });
+}
+function showInvite(token) {
+  const link = `${location.origin}/#join/${token}`;
+  sheet(`<h2>Invite link</h2><p class="mute">Anyone with this link can join ${esc(S.cfg.groupName)} for the next 7 days.</p>
+    <input class="in" id="il" readonly value="${esc(link)}" aria-label="Invite link" style="margin-top:12px">
+    <div class="btns" style="margin-top:12px">${navigator.share ? `<button class="btn pri" id="ish">Share</button>` : ""}<button class="btn" id="icp">Copy</button></div>`, (el) => {
+    const sh = $("#ish", el); if (sh) sh.onclick = () => navigator.share({ title: "Join " + S.cfg.groupName, text: `Join ${S.cfg.groupName} on Squad Streak`, url: link }).catch(() => {});
+    $("#icp", el).onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Copied"); } catch { $("#il", el).select(); toast("Select and copy the link"); } };
+  });
+}
+async function renderJoin(token) {
+  let info;
+  try { info = await api("invite/" + token); } catch (e) { return renderLogin(e.message); }
+  app.innerHTML = `<main class="login"><form class="card" id="jf">
+    <img class="logo" src="/icons/logo.svg" alt="">
+    <h1>Join ${esc(info.group)}</h1><p class="mute" style="margin-bottom:18px">${esc(info.by)} invited you. Pick a name and password.</p>
+    <div class="fld"><label class="f" for="jn">Your name</label><input class="in" id="jn" maxlength="30" autocomplete="given-name" required></div>
+    <div class="fld"><label class="f" for="ju">Username (for logging in)</label><input class="in" id="ju" autocapitalize="none" autocomplete="username" required placeholder="e.g. jamie"></div>
+    <div class="fld"><label class="f" for="jp">Password (8+ characters)</label><input class="in" id="jp" type="password" autocomplete="new-password" required></div>
+    <p class="err" id="jerr"></p>
+    <button class="btn pri full" style="margin-top:8px">Join</button>
+    <p class="mute small" style="margin-top:12px;text-align:center">Already have a login? <a href="/" class="linkbtn">Log in</a></p>
+  </form></main>`;
+  $("#jn").oninput = () => { if (!$("#ju").dataset.touched) $("#ju").value = $("#jn").value.toLowerCase().replace(/[^a-z0-9_.-]/g, ""); };
+  $("#ju").oninput = () => { $("#ju").dataset.touched = "1"; };
+  $("#jf").onsubmit = async (e) => {
+    e.preventDefault(); const btn = e.target.querySelector("button"); btn.disabled = true;
+    try { await api("join", { body: { token, name: $("#jn").value, username: $("#ju").value.trim().toLowerCase(), password: $("#jp").value } }); history.replaceState(null, "", "#feed"); await load(); route(); toast("Welcome to the squad 🔥"); }
+    catch (err) { $("#jerr").textContent = err.message; btn.disabled = false; }
+  };
+}
+
 /* ---------- login ---------- */
 function renderLogin(msg = "") {
   app.innerHTML = `<main class="login"><form class="card" id="lf">
@@ -569,4 +739,7 @@ function renderLogin(msg = "") {
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-(async () => { try { await load(); route(); } catch (e) { if (!S) renderLogin(); } })();
+(async () => {
+  const join = /^#join\/([A-Za-z0-9_-]{16,64})$/.exec(location.hash);
+  try { await load(); route(); } catch (e) { if (!S) { if (join) renderJoin(join[1]); else renderLogin(); } }
+})();

@@ -16,6 +16,14 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 - **Friends:** the row of avatars at the top of the feed shows who's trained today (solid ring), who's waiting for votes (dashed), who's on time off and whose streak is at risk (red). Tap anyone to see their week and send a nudge.
 - **Plans:** suggest an activity, date, time and place. Everyone gets a notification, then a reminder every hour until they reply (I'm in, Other time or Can't go). Reminders stop when the session starts or is cancelled and pause 22:00 to 08:00. The organiser can move it to a suggested time.
 - **Warnings (each can be turned off in Me):** 6pm and 10pm if your streak ends at midnight, when you've used your last rest day, and when your time off is ending. Friends get a heads-up when your streak is at risk. There's also an optional 9pm daily summary.
+- **Reactions and comments:** react to any post or celebration with 🔥 💪 👏 😂 🫡 and comment. The person who posted (and anyone else in the thread) gets a notification.
+- **Badges and milestones:** first post, 7/30/100/365-day streaks, 25 and 100 workouts, top of the month and challenge wins. Each one posts a celebration card in the feed and tells the group.
+- **Squad streak:** days in a row that everyone's streak stayed alive, with the group's best.
+- **Weekly recap:** every Sunday at 8pm, a card with everyone's training days, who trained most, the longest streak, the squad streak and the photo of the week (most reactions).
+- **Challenges:** anyone can start one, either most training days in a period or a target (e.g. 12 days in January). Live progress bars, and badges for the winners when it ends.
+- **Stats:** tap anyone to see their streak, total workouts, this month, best month, favourite workout, a 6-month calendar and their badges.
+- **Invite links:** the admin creates a link (valid 7 days) and friends set up their own login.
+- **Weekly plans:** turn on "Repeat every week" when suggesting a session and next week's is created automatically once this week's has passed (with the usual reminders). Stop repeating any time.
 - **Admin:** add members, reset passwords, disable, delete or make admin, and set approvals per post, rest days a week and the longest time off.
 
 ## Deploy on Netlify (about 10 minutes)

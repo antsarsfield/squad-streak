@@ -67,6 +67,17 @@ async function seedDemo() {
   await call("cal", "POST", `events/${e.id}/respond`, { r: "going" });
   await call("dan", "POST", `events/${e.id}/respond`, { r: "alt", date: day(-2), time: "20:00", note: "Can't do Monday" });
   await call("cal", "POST", "events", { activity: "Running", date: day(-3), time: "07:00", place: "Astbury Mere", note: "Easy 5k" });
+  await call("anthony", "POST", "events", { activity: "Football", date: day(-2), time: "19:00", place: "Astro pitches", repeat: "weekly" });
+  // reactions, comments, a challenge and last week's recap
+  await call("anthony", "POST", `react/w/${c.id}`, { e: "🔥" }); await call("ben", "POST", `react/w/${c.id}`, { e: "💪" }); await call("dan", "POST", `react/w/${c.id}`, { e: "🔥" });
+  await call("anthony", "POST", `comments/w/${c.id}`, { text: "Hat-trick hero 👏" });
+  await call("ben", "POST", `comments/w/${c.id}`, { text: "Next week I'm in goal" });
+  await call("anthony", "POST", `react/w/${b.id}`, { e: "💪" });
+  const monthEnd = new Date(Date.parse(today.slice(0, 8) + "01T12:00:00Z")); monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1); monthEnd.setUTCDate(0);
+  await call("ben", "POST", "challenges", { title: "Most days in " + new Date(today + "T12:00:00Z").toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }), type: "most", from: today.slice(0, 8) + "01", to: monthEnd.toISOString().slice(0, 10) });
+  await call("anthony", "POST", "challenges", { title: "5 days this week", type: "target", target: 5, from: day(6), to: day(-1) });
+  const { weeklyRecap } = await import("../netlify/lib/social.mjs");
+  await weeklyRecap(Date.now(), () => {}, true);
   void items;
   console.log("Demo data ready: log in as anthony, ben, cal or dan (password: <name>pass123, admin: devpass123)");
 }

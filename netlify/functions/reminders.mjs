@@ -3,9 +3,11 @@
 //    until they reply (I'm in, can't go or another time), the session starts or it's cancelled.
 //    No chasers between 22:00 and 08:00 UK time; they pick up again in the morning.
 // 2. Streak warnings (see runStreakAlerts below).
+// 3. Weekly plans, finished challenges, the Sunday 8pm recap and the monthly winner (runSocialJobs).
 import { pushStore, pushUser } from "../lib/push.mjs";
 import { getCfg, localDate, items, activeMembers, update, allDayIndexes, PREFS } from "../lib/core.mjs";
 import { streak } from "../../public/streak.js";
+import { weeklyRecap, monthlyWinner, finishChallenges, runSeries } from "../lib/social.mjs";
 
 const HOUR = 60 * 60e3;
 export const QUIET = { from: 22, to: 8 };
@@ -125,7 +127,19 @@ async function listItems(prefix) {
   return (await Promise.all(blobs.map((b) => st.get(b.key, { type: "json" })))).filter(Boolean);
 }
 
+// Weekly repeats, finished challenges, the Sunday recap and the monthly winner.
+export async function runSocialJobs(now = Date.now()) {
+  const jobs = [], later = (p) => jobs.push(p);
+  const cfg = await getCfg();
+  const hour = localStamp(cfg.tz, now).hour;
+  await runSeries(later);
+  if (hour >= 9) { await finishChallenges(later); await monthlyWinner(now, later); }
+  await weeklyRecap(now, later);
+  await Promise.allSettled(jobs);
+}
+
 export default async () => {
+  await runSocialJobs();
   const a = await runPlanChasers();
   const b = await runStreakAlerts();
   console.log("plan chasers sent:", a, "streak alerts sent:", b);
