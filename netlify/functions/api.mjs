@@ -243,6 +243,24 @@ async function route(req, ctx) {
 
   if (parts[0] === "me" && m === "GET") return json({ user: pubMember(u) });
   // Each person's own list of activities for "Suggest a session" (on top of the standard ones)
+  // Profile photo: a small square picture each person chooses (from the camera or their photos)
+  if (parts[0] === "me" && parts[1] === "avatar" && (m === "POST" || m === "DELETE")) {
+    let v = null;
+    if (m === "POST") {
+      const b = await readBody(req, 1_200_000);
+      const { buf, type } = parsePhoto(b.photo);
+      if (buf.length > 800_000) return fail(413, "Photo is too large");
+      await photos().set("av/" + u.username, buf, { metadata: { type } });
+      v = rid();
+    } else await photos().delete("av/" + u.username);
+    const nu = await update(users(), "u:" + u.username, (cur) => (cur ? { ...cur, avatar: v } : undefined));
+    return json({ user: pubMember(nu || u) });
+  }
+  if (parts[0] === "avatar" && m === "GET" && UNAME.test(parts[1] || "")) {
+    const r = await photos().getWithMetadata("av/" + parts[1], { type: "arrayBuffer" });
+    if (!r) return fail(404, "Not found");
+    return new Response(r.data, { headers: { "content-type": (r.metadata && r.metadata.type) || "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
+  }
   if (parts[0] === "me" && parts[1] === "acts" && m === "POST") {
     const b = await readBody(req);
     const add = str(b.add, 30), remove = str(b.remove, 30);
@@ -268,7 +286,7 @@ async function route(req, ctx) {
     const group = await groupStreakInfo(members.map((x) => x.username), days, holidays, today, cfg.restDays);
     const cutoff = addDays(today, -14);
     return json({
-      me: { ...pubMember(u), acts: u.acts || [] }, today, cfg,
+      me: { ...pubMember(u), acts: u.acts || [], units: u.units || "kg" }, today, cfg,
       members: members.map(pubMember),
       workouts, holidays: holidays.sort((a, b) => (a.from < b.from ? 1 : -1)),
       events: events.filter((e) => e.date >= cutoff).sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)),
@@ -294,6 +312,7 @@ async function route(req, ctx) {
     const b = await readBody(req);
     if (b.name !== undefined) { const n = str(b.name, 30); if (!n) return fail(400, "Name can't be empty"); u.name = n; }
     if (b.color && COLORS.includes(b.color)) u.color = b.color;
+    if (b.units === "kg" || b.units === "lb") u.units = b.units;
     let cookie = {};
     if (b.next !== undefined) {
       if (!checkPw(u, String(b.current || ""))) return fail(400, "Current password is wrong");
@@ -741,6 +760,7 @@ async function route(req, ctx) {
       if (m === "DELETE") {
         if (t.username === u.username) return fail(400, "You can't delete yourself");
         await users().delete("u:" + t.username);
+        await photos().delete("av/" + t.username).catch(() => {});
         await pushStore().delete(t.username).catch(() => {});
         await recheckPending(cfg);
         return json({ ok: true });

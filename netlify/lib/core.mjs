@@ -70,7 +70,7 @@ export async function allUsers() {
   return out.filter(Boolean);
 }
 export const activeMembers = async () => (await allUsers()).filter((u) => !u.disabled);
-export const pubMember = (u) => ({ username: u.username, name: u.name || u.username, role: u.role, color: u.color || null, created: u.created || 0 });
+export const pubMember = (u) => ({ username: u.username, name: u.name || u.username, role: u.role, color: u.color || null, avatar: u.avatar || null, created: u.created || 0 });
 
 /* ---------- approvals ---------- */
 // Approved when approvals reach the target; rejected when denials reach it and outnumber approvals.

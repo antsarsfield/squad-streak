@@ -51,7 +51,16 @@ async function act(btn, fn, okMsg) {
 /* ---------- helpers ---------- */
 const member = (u) => S.members.find((m) => m.username === u) || { username: u, name: u, color: "#888" };
 const nameOf = (u) => (u === S.me.username ? "You" : member(u).name);
-const avatar = (u, s = "") => { const m = member(u); return `<span class="av ${s}" style="background:${esc(m.color || "#888")}" aria-hidden="true">${esc((m.name || u)[0].toUpperCase())}</span>`; };
+// PBs are typed as text ("Bench 95kg"). Weights in them are shown in each person's chosen units.
+const units = () => (S.me && S.me.units) || "kg";
+const pbText = (t) => String(t || "").replace(/(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|lbs?|pounds?)\b/gi, (all, n, u) => {
+  const isKg = /^k/i.test(u), want = units();
+  if ((isKg && want === "kg") || (!isKg && want === "lb")) return all;
+  const v = isKg ? parseFloat(n) * 2.20462 : parseFloat(n) / 2.20462;
+  return (isKg ? Math.round(v) : Math.round(v * 2) / 2) + want;
+});
+const avatarUrl = (u, v) => `/api/avatar/${encodeURIComponent(u)}?v=${encodeURIComponent(v)}`;
+const avatar = (u, s = "") => { const m = member(u); return `<span class="av ${s} ${m.avatar ? "pic" : ""}" style="background-color:${esc(m.color || "#888")}${m.avatar ? `;background-image:url('${avatarUrl(u, m.avatar)}')` : ""}" aria-hidden="true">${m.avatar ? "" : esc((m.name || u)[0].toUpperCase())}</span>`; };
 const addDays = (s, n) => { const d = new Date(s + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dayLabel = (s) => s === S.today ? "Today" : s === addDays(S.today, -1) ? "Yesterday" : s === addDays(S.today, 1) ? "Tomorrow"
   : new Date(s + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
@@ -167,7 +176,7 @@ function tagLine(w) {
 function post(w) {
   const canDel = w.user === S.me.username || S.me.role === "admin";
   return `<article class="post ${w.pb ? "pb" : ""}">
-    ${w.pb ? `<div class="pbbanner">🏆 New PB · ${esc(w.pb)}</div>` : ""}
+    ${w.pb ? `<div class="pbbanner">🏆 New PB · ${esc(pbText(w.pb))}</div>` : ""}
     <div class="ph-hd"><button class="who" data-who="${esc(w.user)}">${avatar(w.user, "s")}<b>${esc(nameOf(w.user))}</b></button><span class="mute">${dayLabel(w.date)} · ${ago(w.created)}</span>
       ${canDel ? `<button class="iconbtn" data-del="w|${w.id}" aria-label="Delete this post">${ic("trash-2")}</button>` : ""}</div>
     <button class="ph" data-photo="${esc(w.photo)}" aria-label="Open photo"><img src="/api/photo/${esc(w.photo)}" alt="${esc(nameOf(w.user))}'s workout photo" loading="lazy" decoding="async">
@@ -212,7 +221,7 @@ function monthCard(c) {
     <p class="mute small">Month in review</p><h3>${esc(c.label)}</h3>
     <div class="rstats"><div><small>Squad workouts</small><b>${c.total}</b></div><div><small>Sessions together</small><b>${c.sessions}</b></div><div><small>New PBs</small><b>${c.pbs.length}</b></div></div>
     <div class="prog" style="margin-top:14px">${c.rows.map((r) => `<div class="pr">${avatar(r.user, "s")}<div><div class="mrow"><span>${esc(nm(r.user))}</span><span class="mute small">${ic("flame")}${r.streak} · ${r.kudos} reactions${r.sessions ? ` · ${r.sessions} sessions` : ""}</span></div><div class="pbar"><i style="width:${(r.days / max) * 100}%"></i></div></div><b>${r.days}</b></div>`).join("")}</div>
-    ${c.pbs.length ? `<p class="mute small" style="margin-top:12px">PBs</p>${c.pbs.map((x) => `<p>🏆 <b>${esc(nm(x.user))}</b> ${esc(x.pb)}</p>`).join("")}` : ""}
+    ${c.pbs.length ? `<p class="mute small" style="margin-top:12px">PBs</p>${c.pbs.map((x) => `<p>🏆 <b>${esc(nm(x.user))}</b> ${esc(pbText(x.pb))}</p>`).join("")}` : ""}
     ${c.photo ? `<p class="mute small" style="margin-top:12px">Photo of the month · ${esc(nm(c.photo.user))}</p><button class="ph potw" data-photo="${esc(c.photo.photo)}" aria-label="Open photo of the month"><img src="/api/photo/${esc(c.photo.photo)}" alt="Photo of the month" loading="lazy"></button>` : ""}
     ${social("m", c)}
   </article>`;
@@ -447,7 +456,10 @@ VIEWS.me = () => {
   const on = S.push.subs > 0 && localStorage.getItem("ss_push") === "1";
   const pend = S.holidays.filter((h) => h.user === S.me.username && h.status === "pending").length;
   return `
-  <section class="me-hd">${avatar(S.me.username, "l")}<div><h2>${esc(S.me.name)}</h2><p class="mute">@${esc(S.me.username)}</p></div></section>
+  <section class="me-hd"><button class="avedit" data-x="pickAvatar" aria-label="${S.me.avatar ? "Change" : "Add"} profile photo">${avatar(S.me.username, "l")}<span class="avcam">${ic("camera")}</span></button>
+    <div><h2>${esc(S.me.name)}</h2><p class="mute">@${esc(S.me.username)}</p>
+      <div class="row" style="gap:12px;margin-top:4px"><button class="linkbtn" data-x="pickAvatar">${S.me.avatar ? "Change photo" : "Add a profile photo"}</button>${S.me.avatar ? `<button class="linkbtn mute" data-x="removeAvatar">Remove</button>` : ""}</div></div>
+    <input type="file" id="avfile" accept="image/*" hidden></section>
   <div class="card list">
     <button class="li" data-x="myProfile"><span class="row">${ic("trophy")}Your stats and badges</span>${ic("chevron-left", "flip")}</button>
     <button class="li" data-go="timeoff"><span class="row">${ic("plane")}Time off</span>${pend ? `<span class="chip wait">${pend} waiting</span>` : ic("chevron-left", "flip")}</button>
@@ -456,6 +468,9 @@ VIEWS.me = () => {
   </div>
   <h2 class="lbl">Appearance</h2>
   <div class="seg" role="group" aria-label="Appearance" style="margin-top:0">${[["system", "Match phone"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<button class="${getTheme() === k ? "on" : ""}" data-x="theme" data-t="${k}" aria-pressed="${getTheme() === k}">${l}</button>`).join("")}</div>
+  <h2 class="lbl">Weights</h2>
+  <div class="seg" role="group" aria-label="Weights" style="margin-top:0">${[["kg", "Kilos (kg)"], ["lb", "Pounds (lb)"]].map(([k, l]) => `<button class="${units() === k ? "on" : ""}" data-x="units" data-u="${k}" aria-pressed="${units() === k}">${l}</button>`).join("")}</div>
+  <p class="mute small" style="margin-top:6px">PBs from everyone show in your choice.</p>
   <h2 class="lbl">Notifications</h2>
   <div class="card list">
     ${!pushOk ? `<p class="mute">This browser can't show notifications.</p>` : iosNotInstalled ? `<p class="tip">On iPhone, add this app to your Home Screen first (Share, then Add to Home Screen), open it from there, then turn notifications on here.</p>` : `
@@ -604,7 +619,7 @@ function openFriend(u) {
     api("profile/" + encodeURIComponent(u)).then((p) => {
       const f = Object.entries(p.types).sort((a, b) => b[1] - a[1])[0]; $("#fav", el).textContent = f ? f[0] : "–";
       $("#ses", el).textContent = p.sessions; $("#pbn", el).textContent = p.pbs.length;
-      if (p.pbs.length) $("#pblist", el).innerHTML = `<h3 class="lbl">Personal bests</h3><div class="card list">${p.pbs.map((x) => `<div class="li"><span>🏆 <b>${esc(x.pb)}</b></span><span class="mute small">${dayLabel(x.date)}</span></div>`).join("")}</div>`;
+      if (p.pbs.length) $("#pblist", el).innerHTML = `<h3 class="lbl">Personal bests</h3><div class="card list">${p.pbs.map((x) => `<div class="li"><span>🏆 <b>${esc(pbText(x.pb))}</b></span><span class="mute small">${dayLabel(x.date)}</span></div>`).join("")}</div>`;
     }).catch(() => { $("#fav", el).textContent = "–"; });
     if (me) api("story/" + encodeURIComponent(u)).then((r) => {
       $("#runs", el).innerHTML = r.runs.length ? `<p class="mute small" style="margin-bottom:8px">Only you can see stories from streaks that have ended.</p><div class="card list">${r.runs.map((x) => `<button class="li" data-run="${x.from}"><span class="row">${ic("flame")}<b>${x.len} days</b>${x.live ? ' <span class="chip ok">Live</span>' : ""}</span><span class="mute small">${dayLabel(x.from)} to ${x.live ? "now" : dayLabel(x.to)}</span></button>`).join("")}</div>` : `<p class="mute small">Your streaks of 2 days or more will appear here.</p>`;
@@ -654,6 +669,17 @@ const EXTRA = {
     } catch (e) { toast(e.message || "Couldn't change notifications"); }
   },
   pref: (b) => act(null, () => api("push", { body: { prefs: { [b.dataset.k]: b.getAttribute("aria-checked") !== "true" } } })),
+  pickAvatar: () => {
+    const f = $("#avfile"); f.value = "";
+    f.onchange = async () => {
+      const file = f.files && f.files[0]; if (!file) return;
+      try { toast("Uploading…"); const photo = await squarePhoto(file, 512); const r = await api("me/avatar", { body: { photo } }); S.me = { ...S.me, ...r.user }; toast("Profile photo updated"); await load(); }
+      catch (e) { toast(e.message || "Couldn't use that photo"); }
+    };
+    f.click();
+  },
+  units: (b) => { S.me.units = b.dataset.u; render(); act(null, () => api("account", { body: { units: b.dataset.u } }), b.dataset.u === "lb" ? "Showing pounds" : "Showing kilos"); },
+  removeAvatar: (b) => { if (confirm("Remove your profile photo?")) act(b, () => api("me/avatar", { method: "DELETE" }), "Photo removed"); },
   saveName: (b) => act(b, () => api("account", { body: { name: $("#nm").value } }), "Saved"),
   savePw: (b) => act(b, () => api("account", { body: { current: $("#pw0").value, next: $("#pw1").value } }), "Password changed"),
   async logout() { await api("logout", { body: {} }).catch(() => {}); S = null; renderLogin(); },
@@ -699,6 +725,16 @@ function sheet(html, setup) {
   requestAnimationFrame(() => { el.classList.add("open"); scrim.classList.add("open"); const f = el.querySelector("input,select,textarea,button:not([data-close])"); f && f.focus({ preventScroll: true }); });
   setup && setup(el, close); closeOpenSheet = close;
   return close;
+}
+// Crops the middle of a chosen picture to a square and shrinks it for a profile photo.
+async function squarePhoto(file, size) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("Couldn't open that picture")); i.src = url; });
+    const side = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement("canvas"); c.width = c.height = size;
+    c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+    return c.toDataURL("image/jpeg", 0.85);
+  } finally { URL.revokeObjectURL(url); }
 }
 function viewPhoto(id) {
   const v = document.createElement("div"); v.className = "viewer"; v.setAttribute("role", "dialog");
@@ -766,7 +802,7 @@ function compose(photo, takenAt, cam, closeCam, restart) {
       <div class="types" role="group" aria-label="Workout type (optional)">${TYPES.map(([n, i]) => `<button class="opt" aria-pressed="false" data-t="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("")}</div>
       <div class="types" role="group" aria-label="Trained with (optional)"><span class="tlabel">With</span>${S.members.filter((m) => m.username !== S.me.username).map((m) => `<button class="opt" aria-pressed="false" data-tag="${esc(m.username)}">${avatar(m.username, "xs")}${esc(m.name)}</button>`).join("")}
         <button class="opt pbopt" aria-pressed="false" id="pbt">🏆 New PB</button></div>
-      <input class="in cap-in hide" id="pbin" maxlength="60" placeholder="Your PB, e.g. Squat 120kg or 5k in 24:10" aria-label="Personal best" style="margin-bottom:8px">
+      <input class="in cap-in hide" id="pbin" maxlength="60" placeholder="Your PB, e.g. ${units() === "lb" ? "Squat 265lb" : "Squat 120kg"} or 5k in 24:10" aria-label="Personal best" style="margin-bottom:8px">
       <div class="row"><input class="in cap-in" id="cap" maxlength="280" placeholder="Add a caption…" aria-label="Caption">
       <button class="send" id="send" aria-label="Post">${ic("check")}</button></div>
       <p class="err" id="err"></p>
@@ -996,7 +1032,7 @@ async function openStory(u, from) {
     v.innerHTML = `<div class="sbars">${posts.map((_, k) => `<i class="${k < i ? "done" : k === i ? "now" : ""}"></i>`).join("")}</div>
       <div class="shead"><button class="who" data-sw>${avatar(u, "s")}<span><b>${esc(member(u).name)}</b><small>${r.run.live ? "" : "Ended streak · "}Day ${dayN} of ${r.run.len} ${ic("flame")}</small></span></button><button class="cbtn" data-sx aria-label="Close">${ic("x")}</button></div>
       <img src="/api/photo/${esc(p.photo)}" alt="${esc(p.activity)} on ${dayLabel(p.date)}">
-      <div class="sfoot">${p.pb ? `<span class="pbbanner sm">🏆 ${esc(p.pb)}</span>` : ""}<b>${esc(p.activity && p.activity !== "Workout" ? p.activity : "Workout")} · ${dayLabel(p.date)}</b>${p.user !== u ? `<span>with ${esc(nameOf(p.user))}</span>` : ""}${p.note ? `<span>${esc(p.note)}</span>` : ""}</div>
+      <div class="sfoot">${p.pb ? `<span class="pbbanner sm">🏆 ${esc(pbText(p.pb))}</span>` : ""}<b>${esc(p.activity && p.activity !== "Workout" ? p.activity : "Workout")} · ${dayLabel(p.date)}</b>${p.user !== u ? `<span>with ${esc(nameOf(p.user))}</span>` : ""}${p.note ? `<span>${esc(p.note)}</span>` : ""}</div>
       <button class="snav l" aria-label="Previous"></button><button class="snav r" aria-label="Next"></button>`;
     v.querySelector("[data-sx]").onclick = close;
     v.querySelector("[data-sw]").onclick = () => { close(); openFriend(u); };

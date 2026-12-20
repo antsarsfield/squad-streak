@@ -164,3 +164,23 @@ test("each person keeps their own activity list for suggesting sessions", async 
   assert.deepEqual((await call("a", "GET", "state")).body.me.acts, ["Football"]);
   assert.deepEqual((await call("b", "GET", "state")).body.me.acts, [], "lists are per person");
 });
+
+test("profile photos and weight units", async () => {
+  await call("a", "POST", "login", { username: "anthony", password: "adminpass1" });
+  const before = (await call("a", "GET", "state")).body;
+  assert.equal(before.me.avatar, null); assert.equal(before.me.units, "kg");
+  const up = await call("a", "POST", "me/avatar", { photo });
+  assert.equal(up.status, 200); const v = up.body.user.avatar; assert.ok(v);
+  const st = (await call("b", "GET", "state")).body;
+  assert.equal(st.members.find((m) => m.username === "anthony").avatar, v, "others see the new photo");
+  const img = await handler(new Request("http://localhost/api/avatar/anthony?v=" + v, { headers: { cookie: jar.b } }), {});
+  assert.equal(img.status, 200); assert.equal((await img.arrayBuffer()).byteLength, 3000);
+  assert.equal((await call("a", "POST", "me/avatar", { photo: "data:text/plain;base64,aGk=" })).status, 400);
+  assert.equal((await call("a", "DELETE", "me/avatar")).body.user.avatar, null);
+  const gone = await handler(new Request("http://localhost/api/avatar/anthony", { headers: { cookie: jar.b } }), {});
+  assert.equal(gone.status, 404);
+  await call("a", "POST", "account", { units: "lb" });
+  assert.equal((await call("a", "GET", "state")).body.me.units, "lb");
+  await call("a", "POST", "account", { units: "stone" });
+  assert.equal((await call("a", "GET", "state")).body.me.units, "lb", "only kg or lb");
+});
