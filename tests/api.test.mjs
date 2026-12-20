@@ -75,7 +75,10 @@ test("full flow", async () => {
   // holidays
   const h = (await call("b", "POST", "holidays", { from: today, to: today, kind: "holiday", reason: "Spain" })).body.holiday;
   assert.equal((await call("b", "POST", "holidays", { from: today, to: today })).status, 400); // overlap
-  assert.equal((await call("c", "POST", `holidays/${h.id}/vote`, { v: "up" })).body.holiday.status, "approved");
+  // time off needs a majority of the other members: 2 of 2 here
+  assert.equal((await call("c", "POST", `holidays/${h.id}/vote`, { v: "up" })).body.holiday.status, "pending");
+  assert.equal((await call("a", "POST", `holidays/${h.id}/vote`, { v: "up" })).body.holiday.status, "approved");
+  assert.equal((await call("b", "POST", "holidays", { from: today, to: new Date(Date.parse(today) + 20 * 864e5).toISOString().slice(0, 10) })).status, 400); // over 14 days
 
   // events
   const e = (await call("a", "POST", "events", { activity: "Football", date: today, time: "19:00", place: "Astro" })).body.event;
@@ -108,6 +111,38 @@ test("full flow", async () => {
   sent.length = 0; await runPlanChasers(Date.parse(new Date(Date.parse(today) + 86400e3).toISOString().slice(0, 10) + "T23:30:00Z"), fake);
   assert.equal(sent.length, 0); // quiet hours
   assert.deepEqual(dueChasers({ ...e2, date: "2000-01-01" }, ["anthony"], Date.now(), "2026-01-01 00:00"), []); // past sessions stop
+
+  // streak warnings: dan's streak ends at midnight; dan and his friends hear about it at 18:00
+  {
+    const { runStreakAlerts } = await import("../netlify/functions/reminders.mjs");
+    const { setDayCount } = await import("../netlify/lib/core.mjs");
+    const { pushStore } = await import("../netlify/lib/push.mjs");
+    await call("a", "POST", "admin/users", { username: "dan", password: "danpass123", name: "Dan" });
+    await call("a", "POST", "admin/settings", { restDays: 0 });
+    const day = (k) => new Date(Date.parse(today) - k * 864e5).toISOString().slice(0, 10);
+    await setDayCount("dan", day(1), 1); await setDayCount("dan", day(2), 1);
+    const sub = { endpoint: "https://push.example/x", keys: { p256dh: "x", auth: "y" } };
+    await pushStore().setJSON("dan", { subs: [sub] });
+    await pushStore().setJSON("anthony", { subs: [sub], prefs: { friends: true } });
+    await pushStore().setJSON("ben", { subs: [sub], prefs: { friends: false } });
+    const got = []; const fake = async (u, msg) => { got.push([u, msg.title]); return 1; };
+    const six = Date.parse(today + "T18:05:00Z");
+    await runStreakAlerts(six, fake);
+    assert.ok(got.some(([u, t]) => u === "dan" && t.includes("2-day streak ends at midnight")));
+    assert.ok(got.some(([u, t]) => u === "anthony" && t.includes("Dan's 2-day streak")));
+    assert.ok(!got.some(([u, t]) => u === "ben" && t.includes("Dan")));
+    got.length = 0; await runStreakAlerts(six + 15 * 60e3, fake);
+    assert.ok(!got.some(([u]) => u === "dan")); // once per slot
+    got.length = 0; await runStreakAlerts(Date.parse(today + "T22:05:00Z"), fake);
+    assert.ok(got.some(([u, t]) => u === "dan" && t.includes("ends at midnight"))); // 10pm warning
+    await call("a", "POST", "admin/settings", { restDays: 2 });
+    await call("a", "DELETE", "admin/users/dan");
+  }
+
+  // nudges are rate limited
+  assert.equal((await call("a", "POST", "nudge/ben")).status, 200);
+  assert.equal((await call("a", "POST", "nudge/ben")).status, 429);
+  assert.equal((await call("a", "POST", "nudge/anthony")).status, 400);
 
   // delete own workout clears the day
   assert.equal((await call("b", "DELETE", `workouts/${w2.id}`)).status, 403);

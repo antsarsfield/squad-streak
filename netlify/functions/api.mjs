@@ -11,6 +11,7 @@ import { getVapid, pushStore, validSub } from "../lib/push.mjs";
 import {
   users, items, photos, settings, getCfg, DEFAULT_CFG, localDate, validDate, TIME, addDays, daysBetween,
   update, allUsers, activeMembers, pubMember, decide, setDayCount, allDayIndexes, rid, wKey, WID, ID, notify,
+  decideTimeOff, votingClosed, majority, localMinutes, index, PREFS,
 } from "../lib/core.mjs";
 
 const MAXAGE = 60 * 60 * 24 * 30; // 30 days
@@ -109,12 +110,13 @@ async function castVote(kind, key, u, b, cfg, ctx) {
   const item = await update(items(), key, (cur) => {
     if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
     if (cur.user === u.username) throw Object.assign(new Error("You can't vote on your own"), { status: 400 });
+    if (kind === "h" && votingClosed(cur)) throw Object.assign(new Error("Voting on this has closed"), { status: 400 });
     before = cur.status; owner = cur.user;
     cur.votes = cur.votes || {};
     if (v) cur.votes[u.username] = { v, at: Date.now(), reason: v === "down" ? str(b.reason, 200) : "" };
     else delete cur.votes[u.username];
     const others = members.filter((m) => m.username !== cur.user).length;
-    cur.status = decide(cur, others, cfg);
+    cur.status = kind === "h" ? decideTimeOff(cur, others) : decide(cur, others, cfg);
     after = cur.status;
     return cur;
   });
@@ -123,7 +125,7 @@ async function castVote(kind, key, u, b, cfg, ctx) {
     if (before === "approved") await setDayCount(item.user, item.date, -1);
   }
   if (before !== after && after !== "pending") {
-    const label = kind === "w" ? `${item.activity} on ${item.date}` : `holiday ${item.from} to ${item.to}`;
+    const label = kind === "w" ? `${item.activity} post` : `time off (${item.from} to ${item.to})`;
     ctx.later(notify([owner], {
       title: after === "approved" ? "Approved ✅" : "Not approved ❌",
       body: after === "approved" ? `Your ${label} was approved.` : `Your ${label} was turned down.`,
@@ -134,6 +136,14 @@ async function castVote(kind, key, u, b, cfg, ctx) {
 }
 
 // After members change or settings change, re-check every pending item.
+export async function closeExpiredTimeOff() {
+  const members = await activeMembers();
+  for (const h of await listJSON("h/")) {
+    if (h.status !== "pending" || !votingClosed(h)) continue;
+    const s = decideTimeOff(h, members.filter((m) => m.username !== h.user).length);
+    if (s !== "pending") await update(items(), "h/" + h.id, (cur) => { if (!cur || cur.status !== "pending") return undefined; cur.status = s; cur.closed = true; return cur; });
+  }
+}
 async function recheckPending(cfg) {
   const members = await activeMembers();
   const today = localDate(cfg.tz);
@@ -143,7 +153,7 @@ async function recheckPending(cfg) {
     const [kind, x] = it;
     if (x.status !== "pending") continue;
     const others = members.filter((m) => m.username !== x.user).length;
-    const s = decide(x, others, cfg);
+    const s = kind === "h" ? decideTimeOff(x, others) : decide(x, others, cfg);
     if (s === "pending") continue;
     const key = kind === "w" ? wKey(x.id) : "h/" + x.id;
     await update(items(), key, (cur) => { if (!cur || cur.status !== "pending") return undefined; cur.status = s; return cur; });
@@ -206,6 +216,7 @@ async function route(req, ctx) {
 
   /* ----- everything the app needs on load ----- */
   if (parts[0] === "state" && m === "GET") {
+    await closeExpiredTimeOff();
     const [members, workouts, holidays, events, days, pushRec] = await Promise.all([
       activeMembers(), workoutsFor(monthsBack(today, 2)), listJSON("h/"), listJSON("e/"), allDayIndexes(),
       pushStore().get(u.username, { type: "json" }),
@@ -217,7 +228,7 @@ async function route(req, ctx) {
       workouts, holidays: holidays.sort((a, b) => (a.from < b.from ? 1 : -1)),
       events: events.filter((e) => e.date >= cutoff).sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)),
       days,
-      push: { subs: (pushRec && pushRec.subs || []).length, prefs: { remind: true, hour: 19, ...((pushRec && pushRec.prefs) || {}) } },
+      push: { subs: (pushRec && pushRec.subs || []).length, prefs: { ...PREFS, ...((pushRec && pushRec.prefs) || {}) } },
     });
   }
 
@@ -255,12 +266,11 @@ async function route(req, ctx) {
   /* ----- workouts ----- */
   if (parts[0] === "workouts" && m === "POST" && parts.length === 1) {
     const b = await readBody(req, 3_600_000);
-    const activity = str(b.activity, 40), date = String(b.date || "");
-    if (!activity) return fail(400, "Pick an activity");
+    const activity = str(b.activity, 40) || "Workout", date = String(b.date || today);
     if (!validDate(date)) return fail(400, "Pick a date");
     const back = daysBetween(date, today);
-    if (back < 0) return fail(400, "You can't log a future workout");
-    if (back > (+cfg.backDays || 0)) return fail(400, cfg.backDays ? `You can only log up to ${cfg.backDays} day${cfg.backDays > 1 ? "s" : ""} back` : "You can only log today's workout");
+    // live photos only, so posts are for today; a photo taken just before midnight still counts for that day
+    if (!(back === 0 || (back === 1 && localMinutes(cfg.tz) < 15))) return fail(400, "Posts are for today only. Take a new photo.");
     const { buf, type } = parsePhoto(b.photo);
     const mins = Math.max(0, Math.min(600, Math.round(+b.minutes || 0)));
     const members = await activeMembers();
@@ -268,6 +278,7 @@ async function route(req, ctx) {
     await photos().set(photo, buf, { metadata: { type, user: u.username } });
     const w = {
       id: `${date}_${rid()}`, user: u.username, activity, date, minutes: mins || null, note: str(b.note, 280),
+      takenAt: Number.isFinite(+b.takenAt) ? Math.min(+b.takenAt, Date.now()) : Date.now(),
       photo, created: Date.now(), votes: {}, status: "pending",
     };
     w.status = decide(w, members.filter((x) => x.username !== u.username).length, cfg);
@@ -296,21 +307,22 @@ async function route(req, ctx) {
   if (parts[0] === "holidays" && m === "POST" && parts.length === 1) {
     const b = await readBody(req);
     const from = String(b.from || ""), to = String(b.to || "");
-    const kind = ["holiday", "ill", "injury", "other"].includes(b.kind) ? b.kind : "holiday";
+    const kind = ["holiday", "ill", "injury"].includes(b.kind) ? b.kind : "holiday";
     if (!validDate(from) || !validDate(to)) return fail(400, "Pick the dates");
     if (to < from) return fail(400, "The end date is before the start date");
     if (daysBetween(today, from) < -7) return fail(400, "A holiday can start at most 7 days ago");
     if (daysBetween(today, from) > 365) return fail(400, "That's more than a year away");
     const len = daysBetween(from, to) + 1;
-    if (len > (+cfg.maxHoliday || 21)) return fail(400, `A holiday can be at most ${cfg.maxHoliday} days`);
+    const maxLen = Math.min(14, +cfg.maxHoliday || 14);
+    if (len > maxLen) return fail(400, `Time off can be at most ${maxLen} days`);
     const mine = (await listJSON("h/")).filter((h) => h.user === u.username && h.status !== "denied");
     if (mine.some((h) => !(to < h.from || from > h.to))) return fail(400, "That overlaps a holiday you've already added");
     const members = await activeMembers();
     const h = { id: rid(), user: u.username, kind, from, to, reason: str(b.reason, 200), created: Date.now(), votes: {}, status: "pending" };
-    h.status = decide(h, members.filter((x) => x.username !== u.username).length, cfg);
+    h.status = decideTimeOff(h, members.filter((x) => x.username !== u.username).length);
     await items().setJSON("h/" + h.id, h);
     if (h.status === "pending") ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
-      title: `${u.name || u.username} wants a ${kind === "holiday" ? "holiday" : "break"}`, body: `${from} to ${to}. Approve it so their streak is safe.`, url: "/#holidays", tag: "h-" + h.id,
+      title: `${u.name || u.username} asked for time off`, body: `${{ holiday: "Holiday", ill: "Illness", injury: "Injury" }[kind]}, ${from} to ${to}. Vote within 48 hours.`, url: "/#holidays", tag: "h-" + h.id,
     }));
     return json({ holiday: h });
   }
@@ -406,6 +418,18 @@ async function route(req, ctx) {
     }
   }
 
+  /* ----- nudge a friend whose streak is at risk ----- */
+  if (parts[0] === "nudge" && m === "POST" && parts[1]) {
+    const t = await getUser(parts[1]);
+    if (!t || t.disabled || t.username === u.username) return fail(400, "Can't nudge them");
+    const key = `nudge/${u.username}/${t.username}`;
+    const last = await index().get(key, { type: "json" });
+    if (last && Date.now() - last.at < 3600e3) return fail(429, "You've nudged them recently. Give it an hour.");
+    await index().setJSON(key, { at: Date.now() });
+    ctx.later(notify([t.username], { title: `${u.name || u.username} nudged you 👊`, body: "Get a workout in and keep your streak alive.", url: "/#log", tag: "nudge-" + u.username, renotify: true }));
+    return json({ ok: true });
+  }
+
   /* ----- notifications ----- */
   if (parts[0] === "push") {
     if (m === "GET") return json({ key: (await getVapid()).pub });
@@ -416,11 +440,10 @@ async function route(req, ctx) {
       if (b.remove) rec.subs = rec.subs.filter((s) => s.endpoint !== b.remove);
       if (b.prefs) {
         rec.prefs = rec.prefs || {};
-        if (typeof b.prefs.remind === "boolean") rec.prefs.remind = b.prefs.remind;
-        if (Number.isInteger(b.prefs.hour) && b.prefs.hour >= 6 && b.prefs.hour <= 23) rec.prefs.hour = b.prefs.hour;
+        for (const k of Object.keys(PREFS)) if (typeof b.prefs[k] === "boolean") rec.prefs[k] = b.prefs[k];
       }
       await pushStore().setJSON(u.username, rec);
-      return json({ subs: rec.subs.length, prefs: { remind: true, hour: 19, ...rec.prefs } });
+      return json({ subs: rec.subs.length, prefs: { ...PREFS, ...rec.prefs } });
     }
   }
 
@@ -469,8 +492,7 @@ async function route(req, ctx) {
       if (b.groupName !== undefined) next.groupName = str(b.groupName, 30) || DEFAULT_CFG.groupName;
       if (b.need !== undefined) { if (!int(b.need, 0, 10)) return fail(400, "Approvals needed: 0 to 10"); next.need = +b.need; }
       if (b.restDays !== undefined) { if (!int(b.restDays, 0, 6)) return fail(400, "Rest days: 0 to 6"); next.restDays = +b.restDays; }
-      if (b.backDays !== undefined) { if (!int(b.backDays, 0, 7)) return fail(400, "Days back: 0 to 7"); next.backDays = +b.backDays; }
-      if (b.maxHoliday !== undefined) { if (!int(b.maxHoliday, 1, 60)) return fail(400, "Longest holiday: 1 to 60 days"); next.maxHoliday = +b.maxHoliday; }
+      if (b.maxHoliday !== undefined) { if (!int(b.maxHoliday, 1, 14)) return fail(400, "Longest time off: 1 to 14 days"); next.maxHoliday = +b.maxHoliday; }
       await settings().setJSON("config", next);
       if (next.need < cfg.need) await recheckPending(next);
       return json({ cfg: next });

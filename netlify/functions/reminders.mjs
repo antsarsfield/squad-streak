@@ -2,10 +2,10 @@
 // 1. Plan chasers: anyone who hasn't replied to an upcoming session gets a reminder every hour
 //    until they reply (I'm in, can't go or another time), the session starts or it's cancelled.
 //    No chasers between 22:00 and 08:00 UK time; they pick up again in the morning.
-// 2. Streak nudge: anyone who hasn't logged a workout today (and isn't on holiday) gets one nudge
-//    at the hour they picked (default 19:00).
+// 2. Streak warnings (see runStreakAlerts below).
 import { pushStore, pushUser } from "../lib/push.mjs";
-import { getCfg, localDate, localHour, items, activeMembers, update } from "../lib/core.mjs";
+import { getCfg, localDate, items, activeMembers, update, allDayIndexes, PREFS } from "../lib/core.mjs";
+import { streak } from "../../public/streak.js";
 
 const HOUR = 60 * 60e3;
 export const QUIET = { from: 22, to: 8 };
@@ -54,40 +54,81 @@ export async function runPlanChasers(now = Date.now(), send = pushUser) {
   return sent;
 }
 
-export async function runStreakNudges() {
+// Streak warnings, each at most once a day and each can be turned off in the app:
+//  18:00 and 22:00  your streak ends at midnight (no post, no rest days left, not on time off)
+//                   friends get a heads-up at the same times so they can nudge you
+//  08:00            you used your last rest day of the week yesterday
+//  09:00            your time off ends today
+//  21:00            daily summary (off by default)
+const SLOTS = { warn6: 18, warn10: 22, lastRest: 8, timeOffEnd: 9, summary: 21 };
+const inSlot = (hour, h) => hour >= h && hour < h + 2;
+
+export async function runStreakAlerts(now = Date.now(), send = pushUser) {
   const cfg = await getCfg();
-  const today = localDate(cfg.tz), hour = localHour(cfg.tz);
-  const members = new Set((await activeMembers()).map((m) => m.username));
-  const { blobs } = await pushStore().list();
-  const due = [];
-  for (const { key } of blobs) {
-    if (!members.has(key)) continue;
-    const rec = await pushStore().get(key, { type: "json" });
-    const p = { remind: true, hour: 19, ...((rec && rec.prefs) || {}) };
-    if (!rec || !rec.subs || !rec.subs.length || !p.remind || hour < p.hour || rec.lastNudge === today) continue;
-    due.push([key, rec]);
+  const today = localDate(cfg.tz), hour = localStamp(cfg.tz, now).hour;
+  const yesterday = new Date(Date.parse(today + "T12:00:00Z") - 864e5).toISOString().slice(0, 10);
+  const members = await activeMembers();
+  const names = Object.fromEntries(members.map((m) => [m.username, m.name || m.username]));
+  const [days, holidays, todays] = await Promise.all([
+    allDayIndexes(), listItems("h/"), listItems(`w/${today.slice(0, 7)}/${today}_`),
+  ]);
+  const info = {};
+  for (const m of members) {
+    const u = m.username, hs = holidays.filter((h) => h.user === u);
+    const s = streak(days[u] || {}, hs, today, cfg.restDays);
+    const offToday = hs.some((h) => h.status === "approved" && h.from <= today && h.to >= today);
+    const posted = todays.some((w) => w.user === u && w.status !== "denied");
+    const coveredY = (days[u] || {})[yesterday] > 0 || hs.some((h) => h.status === "approved" && h.from <= yesterday && h.to >= yesterday);
+    info[u] = {
+      s,
+      atRisk: s.current > 0 && !s.todayDone && !posted && !offToday && s.restLeft === 0,
+      usedLastRest: s.current > 0 && s.restLeft === 0 && !coveredY && cfg.restDays > 0,
+      offEnds: hs.find((h) => h.status === "approved" && h.to === today),
+      posted: s.todayDone || posted, offToday,
+    };
   }
-  if (!due.length) return 0;
-  const st = items();
-  const { blobs: todays } = await st.list({ prefix: `w/${today.slice(0, 7)}/${today}_` });
-  const logged = new Set();
-  for (const b of todays) { const w = await st.get(b.key, { type: "json" }); if (w && w.status !== "denied") logged.add(w.user); }
-  const { blobs: hs } = await st.list({ prefix: "h/" });
-  for (const b of hs) { const h = await st.get(b.key, { type: "json" }); if (h && h.status === "approved" && h.from <= today && h.to >= today) logged.add(h.user); }
+  // recipients: people with notifications on this phone
+  const recs = {};
+  for (const m of members) { const r = await pushStore().get(m.username, { type: "json" }); if (r && r.subs && r.subs.length) recs[m.username] = r; }
   let sent = 0;
-  for (const [name, rec] of due) {
-    rec.lastNudge = today;
-    await pushStore().setJSON(name, rec);
-    if (logged.has(name)) continue;
-    sent += await pushUser(name, { title: "Your streak is at risk 🔥", body: "No workout logged today yet. Even a quick walk counts.", url: "/#log", tag: "nudge" });
+  const once = async (u, key, msg) => {
+    const r = recs[u]; if (!r) return;
+    if (!r.sent || r.sent.d !== today) r.sent = { d: today, k: [] };
+    if (r.sent.k.includes(key)) return;
+    r.sent.k.push(key); r.dirty = true;
+    sent += await send(u, msg);
+  };
+  for (const u of Object.keys(recs)) {
+    const p = { ...PREFS, ...(recs[u].prefs || {}) }, me = info[u];
+    if (!me) continue;
+    for (const [slot, h] of [["warn6", SLOTS.warn6], ["warn10", SLOTS.warn10]]) {
+      if (!inSlot(hour, h)) continue;
+      if (p[slot] && me.atRisk) await once(u, slot, { title: `Your ${me.s.current}-day streak ends at midnight`, body: "No rest days left this week. Post a workout to keep it going.", url: "/#log", tag: "risk", renotify: true });
+      if (p.friends) for (const [f, fi] of Object.entries(info)) {
+        if (f !== u && fi.atRisk) await once(u, `${slot}-friend-${f}`, { title: `${names[f]}'s ${fi.s.current}-day streak is at risk`, body: "It ends at midnight. Give them a nudge.", url: "/#streaks", tag: "friend-" + f });
+      }
+    }
+    if (inSlot(hour, SLOTS.lastRest) && p.lastRest && me.usedLastRest)
+      await once(u, "lastRest", { title: "That was your last rest day this week", body: `Post every day until Sunday to keep your ${me.s.current}-day streak.`, url: "/#streaks", tag: "rest" });
+    if (inSlot(hour, SLOTS.timeOffEnd) && p.timeOffEnd && me.offEnds)
+      await once(u, "timeOffEnd", { title: "Your time off ends today", body: `From tomorrow your ${me.s.current}-day streak needs a post or a rest day again.`, url: "/#streaks", tag: "timeoff" });
+    if (inSlot(hour, SLOTS.summary) && p.summary) {
+      const done = members.filter((m) => info[m.username].posted).length;
+      await once(u, "summary", { title: `Today: ${done} of ${members.length} trained`, body: `Your streak: ${me.s.current} day${me.s.current === 1 ? "" : "s"}${me.posted ? ", done for today" : me.offToday ? ", on time off" : `, ${me.s.restLeft} rest day${me.s.restLeft === 1 ? "" : "s"} left this week`}.`, url: "/#streaks", tag: "summary" });
+    }
   }
+  for (const [u, r] of Object.entries(recs)) if (r.dirty) { delete r.dirty; await update(pushStore(), u, (cur) => cur ? { ...cur, sent: r.sent } : undefined); }
   return sent;
+}
+async function listItems(prefix) {
+  const st = items(); const { blobs } = await st.list({ prefix });
+  return (await Promise.all(blobs.map((b) => st.get(b.key, { type: "json" })))).filter(Boolean);
 }
 
 export default async () => {
   const a = await runPlanChasers();
-  const b = await runStreakNudges();
-  console.log("plan chasers sent:", a, "streak nudges sent:", b);
+  const b = await runStreakAlerts();
+  console.log("plan chasers sent:", a, "streak alerts sent:", b);
 };
 
 export const config = { schedule: "*/15 * * * *" };

@@ -6,15 +6,17 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 
 ![Architecture](docs/architecture.svg)
 
-## What it does
+## How it works
 
-- **Log a workout:** a photo is required. Pick the activity, today or yesterday, with optional minutes and a note. Photos are shrunk on the phone to 1280px before upload.
-- **Approvals:** everyone else sees the post under *Needs your vote* and taps Approve or Deny (with an optional reason). You can't vote on your own posts. By default one approval approves a post; the admin can change this.
-- **Streaks:** your streak counts consecutive days that each have an approved workout, an approved holiday, or one of the week's allowed rest days (default 1 per Monday–Sunday week). Today never breaks a streak until it's over. The Streaks tab shows the leaderboard (current, best, workouts this week, today's status) and your last 5 weeks as a calendar.
-- **Holidays and breaks:** holiday, sick, injury or other, for up to 21 days at a time. The squad approves them like workouts.
-- **Plans:** suggest an activity for a date, time and place. Everyone else answers *I'm in*, *Can't go* or *Another time* (with their own date and time). The person who suggested it can move the session to a suggested time, which asks everyone again. Everyone else gets a notification straight away, then a reminder every hour until they reply in any way. Reminders stop when the session starts or is cancelled, and pause from 22:00 to 08:00.
-- **Notifications (optional):** new posts to approve, results, new plans, changed or cancelled plans, and a daily "streak at risk" nudge (default 19:00) if you haven't logged. On iPhone, add the app to the Home Screen first.
-- **Admin:** add members, reset passwords, disable, delete or make admin, and set the rules: approvals needed, rest days per week, how many days back you can log, and the longest holiday.
+- **Post:** tap the camera button, take a live photo (no gallery uploads) and post. The app stamps the date, time and your name on the photo. Adding a workout type (legs, cardio, football…) and a caption is optional. One post counts per day; extra posts just show in the feed.
+- **Approve:** posts show in the feed with ✓ and ✗ buttons. One approval from someone else counts by default (admin can change it). You can't vote on your own.
+- **Streaks:** the number of days in a row you trained (approved post), took a rest day or had approved time off. Days run midnight to midnight, UK time.
+- **Rest days:** up to 2 a week, Monday to Sunday, used automatically on days you don't post. They don't carry over; a 3rd missed day in a week resets the streak to 0.
+- **Time off:** illness, holiday or injury, 1 to 14 days. Needs a majority yes from the rest of the group; voting closes after 48 hours. Approved days protect the streak and don't use rest days.
+- **Friends:** the row of avatars at the top of the feed shows who's trained today (solid ring), who's waiting for votes (dashed), who's on time off and whose streak is at risk (red). Tap anyone to see their week and send a nudge.
+- **Plans:** suggest an activity, date, time and place. Everyone gets a notification, then a reminder every hour until they reply (I'm in, Other time or Can't go). Reminders stop when the session starts or is cancelled and pause 22:00 to 08:00. The organiser can move it to a suggested time.
+- **Warnings (each can be turned off in Me):** 6pm and 10pm if your streak ends at midnight, when you've used your last rest day, and when your time off is ending. Friends get a heads-up when your streak is at risk. There's also an optional 9pm daily summary.
+- **Admin:** add members, reset passwords, disable, delete or make admin, and set approvals per post, rest days a week and the longest time off.
 
 ## Deploy on Netlify (about 10 minutes)
 
@@ -31,13 +33,14 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 3. **Deploys → Trigger deploy**, open the site and log in.
 4. **Me → Admin → Add a member** for each friend, then send them their username and password.
 
-Netlify's free tier is plenty for a group of friends. Reminders run as a scheduled function every 15 minutes (about 2,900 calls a month).
+Netlify's free tier is plenty for a group of friends. Reminders and warnings run as a scheduled function every 15 minutes (about 2,900 calls a month).
 
 ## Run it locally
 
 ```bash
 npm install
-npm run dev     # http://localhost:8888, login anthony / devpass123
+npm run demo    # http://localhost:8888 with sample friends, streaks, posts and plans
+npm run dev     # same, but keeps your own local data (login anthony / devpass123)
 npm test        # streak rules + a full API run against a local Blobs store
 ```
 
@@ -49,10 +52,10 @@ npm test        # streak rules + a full API run against a local Blobs store
 | `public/app.js` | The app: feed, voting, streaks, plans, holidays, account, admin |
 | `public/streak.js` | Streak rules, shared by the app and the tests |
 | `netlify/functions/api.mjs` | The server: logins, workouts, photos, votes, holidays, plans, push, admin |
-| `netlify/functions/reminders.mjs` | Hourly reminders for unanswered plans, and the daily "streak at risk" nudge |
+| `netlify/functions/reminders.mjs` | Plan reminders, streak warnings, friend heads-ups and the daily summary |
 | `netlify/lib/core.mjs` | Storage, approval rule, dates, safe concurrent updates |
 | `netlify/lib/push.mjs` | Web Push with Node's built-in crypto (no extra packages) |
-| `scripts/dev.mjs` | Local server with a local Blobs store |
+| `scripts/dev.mjs` | Local server with a local Blobs store (`--demo` adds sample data from `scripts/demo/`) |
 | `tests/` | `node --test` suites |
 
 ## Data and privacy
@@ -63,4 +66,4 @@ npm test        # streak rules + a full API run against a local Blobs store
 
 ## Design
 
-Dark-first for evening use, following the phone's light/dark setting. One orange for streaks and actions, green for approve, red for deny. Barlow Condensed for numbers and headings, Barlow for text, both self-hosted (SIL Open Font License, see `public/fonts/OFL.txt`). Icons are from [Lucide](https://lucide.dev) (ISC licence), bundled in `public/sprite.svg`.
+Camera-first and simple like Instagram and Snapchat, with Strava-style stats on each post. Bold blue for the brand and actions, orange only for the streak flame, green approve, red deny, teal for time off. Dark-first, following the phone's light/dark setting. The camera needs https (Netlify gives you this) or localhost. Barlow Condensed for numbers and headings, Barlow for text, both self-hosted (SIL Open Font License, see `public/fonts/OFL.txt`). Icons are from [Lucide](https://lucide.dev) (ISC licence), bundled in `public/sprite.svg`.

@@ -11,11 +11,12 @@ export const settings = () => getStore({ name: "squad-settings", consistency: "s
 export const DEFAULT_CFG = {
   groupName: "Squad Streak",
   need: 1,          // approvals needed (capped at the number of other members)
-  restDays: 1,      // rest days allowed per Mon–Sun week without breaking a streak
-  backDays: 1,      // how many days back a workout can be logged (1 = today or yesterday)
-  maxHoliday: 21,   // longest holiday in days
+  restDays: 2,      // rest days allowed per Mon–Sun week, used automatically on days without a post
+  maxHoliday: 14,   // longest time off in days (1 to 14)
   tz: "Europe/London",
 };
+// Notification settings, all on except the daily summary.
+export const PREFS = { warn6: true, warn10: true, lastRest: true, timeOffEnd: true, friends: true, summary: false };
 export async function getCfg() {
   return { ...DEFAULT_CFG, ...((await settings().get("config", { type: "json" })) || {}) };
 }
@@ -26,6 +27,10 @@ export function localDate(tz, offsetDays = 0) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" })
     .formatToParts(d).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
+}
+export function localMinutes(tz, now = Date.now()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(now)).map((x) => [x.type, x.value]));
+  return +p.hour * 60 + +p.minute;
 }
 export function localHour(tz) {
   return +new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", hourCycle: "h23" }).format(new Date());
@@ -78,6 +83,22 @@ export function decide(item, otherCount, cfg) {
   if (up >= need) return "approved";
   return "pending";
 }
+
+// Time off needs a majority yes from the rest of the group. Voting closes 48 hours after the request:
+// without a majority by then it is turned down.
+export const VOTE_WINDOW = 48 * 3600e3;
+export const majority = (others) => (others > 0 ? Math.floor(others / 2) + 1 : 0);
+export function decideTimeOff(item, otherCount, now = Date.now()) {
+  const need = majority(otherCount);
+  if (need === 0) return "approved";
+  const v = Object.values(item.votes || {});
+  const up = v.filter((x) => x.v === "up").length, down = v.filter((x) => x.v === "down").length;
+  if (up >= need) return "approved";
+  if (down > otherCount - need) return "denied";      // a majority can no longer be reached
+  if (now - item.created >= VOTE_WINDOW) return "denied"; // voting closed
+  return "pending";
+}
+export const votingClosed = (item, now = Date.now()) => now - item.created >= VOTE_WINDOW;
 
 /* ---------- workout-day index (for streaks across all history) ---------- */
 export async function setDayCount(user, date, delta) {

@@ -1,11 +1,14 @@
 // Local preview without the Netlify CLI: `npm run dev`, then open http://localhost:8888
 // Uses a local Blobs store in .blobs-dev/ and admin login anthony / devpass123 (override with env vars).
+// `npm run demo` starts fresh with sample friends (ben, cal, dan; password <name>pass123), streaks, posts and plans.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { BlobsServer } from "@netlify/blobs/server";
 
 const root = path.resolve("public"), port = +process.env.PORT || 8888;
+const demo = process.argv.includes("--demo");
+if (demo) fs.rmSync(".blobs-dev", { recursive: true, force: true });
 const blobs = new BlobsServer({ directory: ".blobs-dev", token: "dev" });
 const { port: bp } = await blobs.start();
 const url = `http://localhost:${bp}`;
@@ -14,6 +17,7 @@ process.env.SESSION_SECRET ||= "dev-secret-dev-secret-dev-secret";
 process.env.ADMIN_USERNAME ||= "anthony";
 process.env.ADMIN_PASSWORD ||= "devpass123";
 const api = (await import("../netlify/functions/api.mjs")).default;
+if (demo) await seedDemo();
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".webmanifest": "application/manifest+json", ".txt": "text/plain" };
 
 http.createServer(async (req, res) => {
@@ -30,3 +34,39 @@ http.createServer(async (req, res) => {
   res.writeHead(200, { "content-type": types[path.extname(f)] || "application/octet-stream" });
   fs.createReadStream(f).pipe(res);
 }).listen(port, () => console.log(`Squad Streak dev: http://localhost:${port}  (login ${process.env.ADMIN_USERNAME} / ${process.env.ADMIN_PASSWORD})`));
+
+async function seedDemo() {
+  const { setDayCount, items, localDate } = await import("../netlify/lib/core.mjs");
+  const jars = {};
+  const call = async (who, method, p, body) => {
+    const r = await api(new Request("http://localhost/api/" + p, { method, headers: { "content-type": "application/json", "x-requested-with": "squad", cookie: jars[who] || "" }, body: body ? JSON.stringify(body) : undefined }), {});
+    const sc = r.headers.get("set-cookie"); if (sc) jars[who] = sc.split(";")[0];
+    return r.json();
+  };
+  const today = localDate("Europe/London"), day = (k) => new Date(Date.parse(today + "T12:00:00Z") - k * 864e5).toISOString().slice(0, 10);
+  const photo = (f) => "data:image/jpeg;base64," + fs.readFileSync(new URL("./demo/" + f, import.meta.url)).toString("base64");
+  await call("anthony", "POST", "login", { username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD });
+  await call("anthony", "POST", "account", { name: "Anthony" });
+  await call("anthony", "POST", "admin/settings", { groupName: "The Squad" });
+  for (const [u, n] of [["ben", "Ben"], ["cal", "Callum"], ["dan", "Dan"]]) {
+    await call("anthony", "POST", "admin/users", { username: u, name: n, password: u + "pass123" });
+    await call(u, "POST", "login", { username: u, password: u + "pass123" });
+  }
+  // past training days (streak history)
+  const hist = { anthony: [1, 2, 3, 5, 6, 7, 8, 9, 10], ben: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], cal: [1, 3, 4, 5, 8, 9], dan: [2, 3, 4, 5, 6, 7] };
+  for (const [u, ks] of Object.entries(hist)) for (const k of ks) await setDayCount(u, day(k), 1);
+  // today's posts
+  const b = (await call("ben", "POST", "workouts", { activity: "Legs", note: "Squats PB 120kg 🦵", photo: photo("gym.jpg") })).workout;
+  const c = (await call("cal", "POST", "workouts", { activity: "Football", note: "5-a-side, won 7–4", photo: photo("football.jpg") })).workout;
+  await call("dan", "POST", `workouts/${c.id}/vote`, { v: "up" });
+  await call("dan", "POST", "workouts", { activity: "Swimming", note: "40 lengths", photo: photo("swim.jpg") });
+  await call("cal", "POST", `workouts/${b.id}/vote`, { v: "up" });
+  // time off and plans
+  await call("dan", "POST", "holidays", { kind: "holiday", from: day(-3), to: day(-9), reason: "Tenerife" });
+  const e = (await call("ben", "POST", "events", { activity: "Badminton", date: day(-1), time: "19:30", place: "Leisure centre", note: "Court booked for 2 hours" })).event;
+  await call("cal", "POST", `events/${e.id}/respond`, { r: "going" });
+  await call("dan", "POST", `events/${e.id}/respond`, { r: "alt", date: day(-2), time: "20:00", note: "Can't do Monday" });
+  await call("cal", "POST", "events", { activity: "Running", date: day(-3), time: "07:00", place: "Astbury Mere", note: "Easy 5k" });
+  void items;
+  console.log("Demo data ready: log in as anthony, ben, cal or dan (password: <name>pass123, admin: devpass123)");
+}
