@@ -72,7 +72,9 @@ async function load() {
   render();
 }
 function go(t) { if (location.hash !== "#" + t) location.hash = t; else route(); }
+let closeOpenSheet = null;
 function route() {
+  if (closeOpenSheet) closeOpenSheet(); // back button or a link closes any open sheet
   const h = (location.hash || "#feed").slice(1);
   if (!S) return;
   if (h === "log") { openLog(); history.replaceState(null, "", "#" + tab); return; }
@@ -156,7 +158,7 @@ function holidayCard(h, withVotes = true) {
   const days = Math.round((Date.parse(h.to) - Date.parse(h.from)) / 864e5) + 1;
   const mine = h.user === S.me.username;
   return `<article class="card">
-    <div class="row sp"><div class="row">${avatar(h.user)}<div><div class="who" style="font-weight:700">${esc(nameOf(h.user))}</div>
+    <div class="row sp" style="flex-wrap:wrap;align-items:flex-start"><div class="row" style="flex:1 1 220px">${avatar(h.user)}<div><div class="who" style="font-weight:700">${esc(nameOf(h.user))}</div>
       <div class="mute">${ic(icon)} ${label} · ${dayLabel(h.from)}${h.to !== h.from ? " to " + dayLabel(h.to) : ""} (${days} day${days > 1 ? "s" : ""})</div></div></div>
       ${h.status === "approved" ? `<span class="chip hol">${ic("shield-check")}Approved</span>` : statusChip(h)}
     </div>
@@ -439,13 +441,14 @@ function sheet(html, setup) {
   el.innerHTML = `<div class="grab"></div>` + html;
   document.body.append(scrim, el);
   const prev = document.activeElement;
-  const close = () => { el.classList.remove("open"); scrim.classList.remove("open"); document.removeEventListener("keydown", onKey); setTimeout(() => { el.remove(); scrim.remove(); }, 280); prev && prev.focus && prev.focus(); };
+  const close = () => { if (closeOpenSheet === close) closeOpenSheet = null; el.classList.remove("open"); scrim.classList.remove("open"); document.removeEventListener("keydown", onKey); setTimeout(() => { el.remove(); scrim.remove(); }, 280); prev && prev.focus && prev.focus(); };
   const onKey = (e) => { if (e.key === "Escape") close(); };
   document.addEventListener("keydown", onKey);
   scrim.onclick = close;
   el.querySelectorAll("[data-close]").forEach((b) => b.onclick = close);
   requestAnimationFrame(() => { el.classList.add("open"); scrim.classList.add("open"); const f = el.querySelector("input:not([type=file]),select,textarea,button:not([data-close])"); f && f.focus({ preventScroll: true }); });
   setup && setup(el, close);
+  closeOpenSheet = close;
   return close;
 }
 function viewPhoto(id) {
