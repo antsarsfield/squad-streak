@@ -25,6 +25,11 @@ const NOTIFS = [
 
 let S = null, older = [], olderMonth = null, tab = "feed";
 
+// Appearance: follow the phone (default), or always light or dark. Remembered on this device.
+const getTheme = () => { try { return localStorage.getItem("ss_theme") || "system"; } catch { return "system"; } };
+function applyTheme(t) { if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
+applyTheme(getTheme());
+
 /* ---------- api ---------- */
 async function api(path, opts = {}) {
   const r = await fetch("/api/" + path, {
@@ -436,6 +441,8 @@ VIEWS.me = () => {
     <button class="li" data-go="rules"><span class="row">${ic("circle-help")}How streaks work</span>${ic("chevron-left", "flip")}</button>
     ${S.me.role === "admin" ? `<button class="li" data-go="admin"><span class="row">${ic("settings")}Admin</span>${ic("chevron-left", "flip")}</button>` : ""}
   </div>
+  <h2 class="lbl">Appearance</h2>
+  <div class="seg" role="group" aria-label="Appearance" style="margin-top:0">${[["system", "Match phone"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<button class="${getTheme() === k ? "on" : ""}" data-x="theme" data-t="${k}" aria-pressed="${getTheme() === k}">${l}</button>`).join("")}</div>
   <h2 class="lbl">Notifications</h2>
   <div class="card list">
     ${!pushOk ? `<p class="mute">This browser can't show notifications.</p>` : iosNotInstalled ? `<p class="tip">On iPhone, add this app to your Home Screen first (Share, then Add to Home Screen), open it from there, then turn notifications on here.</p>` : `
@@ -583,6 +590,7 @@ const EXTRA = {
       toast(r.workouts.length ? "Loaded " + new Date(olderMonth + "-15").toLocaleDateString("en-GB", { month: "long" }) : "Nothing older");
     } catch (e) { toast(e.message); b.disabled = false; }
   },
+  theme: (b) => { try { localStorage.setItem("ss_theme", b.dataset.t); } catch {} applyTheme(b.dataset.t); render(); },
   newEvent: () => openEvent(),
   newChallenge: () => openChallenge(),
   newGoal: () => openGoal(),
