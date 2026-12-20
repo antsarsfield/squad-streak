@@ -1,0 +1,17 @@
+{
+  "name": "squad-streak",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Squad Streak: a private group workout streak app with photo proof, group approvals, holidays and planned sessions. Hosted on Netlify.",
+  "dependencies": {
+    "@netlify/blobs": "^10.7.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
