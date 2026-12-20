@@ -2,7 +2,7 @@
 // challenges and recurring plans. Used by the API and the scheduled reminders function.
 import { BADGES } from "../../public/badges.js";
 import { streak, groupStreak, daysIn } from "../../public/streak.js";
-import { items, index, settings, getCfg, localDate, activeMembers, allDayIndexes, update, rid, notify, addDays } from "./core.mjs";
+import { items, index, settings, getCfg, localDate, activeMembers, allDayIndexes, update, rid, notify, addDays, setDayCount } from "./core.mjs";
 
 export async function listItems(prefix) {
   const st = items(); const { blobs } = await st.list({ prefix });
@@ -165,4 +165,86 @@ export async function runSeries(later) {
     made++;
   }
   return made;
+}
+
+/* ---------- training partners ---------- */
+// A confirmed tag on an approved post counts as a training day for the tagged person too.
+export async function syncCredit(key, later) {
+  let diff = null, date = null;
+  await update(items(), key, (cur) => {
+    if (!cur) return undefined;
+    const want = cur.status === "approved" ? Object.entries(cur.tags || {}).filter(([, v]) => v === "yes").map(([u]) => u) : [];
+    const had = cur.credited || [];
+    const add = want.filter((u) => !had.includes(u)), rem = had.filter((u) => !want.includes(u));
+    if (!add.length && !rem.length) return undefined;
+    diff = { add, rem }; date = cur.date; cur.credited = want; return cur;
+  });
+  if (!diff) return;
+  for (const u of diff.add) { await setDayCount(u, date, +1); later(checkMilestones(u, later)); }
+  for (const u of diff.rem) await setDayCount(u, date, -1);
+}
+
+/* ---------- group goals ---------- */
+export function goalProgress(g, days, members, today) {
+  const end = g.to < today ? g.to : today;
+  return members.reduce((a, u) => a + daysIn(days[u], g.from, end), 0);
+}
+export async function checkGoals(later) {
+  const cfg = await getCfg(), today = localDate(cfg.tz);
+  const goals = (await listItems("g/")).filter((g) => !g.done);
+  if (!goals.length) return;
+  const [members, days] = await Promise.all([activeMembers(), allDayIndexes()]);
+  const us = members.map((m) => m.username);
+  for (const g of goals) {
+    const total = goalProgress(g, days, us, today);
+    const reached = !g.reachedAt && total >= g.target, ended = g.to < today;
+    if (!reached && !ended) continue;
+    let claimed = false;
+    await update(items(), "g/" + g.id, (cur) => {
+      if (!cur || cur.done) return undefined;
+      if (reached && cur.reachedAt) return undefined;
+      if (reached) cur.reachedAt = Date.now();
+      if (ended) { cur.done = true; cur.final = total; }
+      claimed = true; return cur;
+    });
+    if (!claimed) continue;
+    if (reached || (ended && !g.reachedAt)) {
+      const ok = total >= g.target;
+      const text = ok ? `Squad goal smashed: ${g.target} workouts${g.title ? " · " + g.title : ""}` : `Squad goal missed: ${total} of ${g.target} workouts${g.title ? " · " + g.title : ""}`;
+      const card = { id: rid(), kind: "milestone", emoji: ok ? "🎯" : "😬", text, goal: g.id, created: Date.now(), reactions: {}, comments: [] };
+      await items().setJSON("m/" + card.id, card);
+      later(notify(us, { title: text, body: ok ? "Everyone pushed for it. Nice work." : "Go again next month?", url: "/#streaks", tag: "g-" + g.id }));
+    }
+  }
+}
+
+/* ---------- month in review (on the 1st) ---------- */
+export async function monthlyReview(now, later, force = false) {
+  const cfg = await getCfg(), today = localDate(cfg.tz);
+  const last = addDays(today.slice(0, 8) + "01", -1), month = last.slice(0, 7), first = month + "-01";
+  const run = async () => {
+    const [members, days, hols, posts, events] = await Promise.all([activeMembers(), allDayIndexes(), listItems("h/"), listItems(`w/${month}/`), listItems("e/")]);
+    const us = members.map((m) => m.username);
+    const ok = posts.filter((w) => w.status === "approved");
+    const rows = us.map((u) => ({
+      user: u, days: daysIn(days[u], first, last),
+      streak: streak(days[u] || {}, hols.filter((h) => h.user === u), last, cfg.restDays).current,
+      kudos: ok.filter((w) => w.user === u).reduce((a, w) => a + Object.keys(w.reactions || {}).length, 0),
+      sessions: events.filter((e) => e.date >= first && e.date <= last && (e.attended || []).includes(u)).length,
+    })).sort((a, b) => b.days - a.days || b.streak - a.streak);
+    const best = ok.slice().sort((a, b) => Object.keys(b.reactions || {}).length - Object.keys(a.reactions || {}).length)[0];
+    const label = new Date(last + "T12:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+    const card = {
+      id: "mr" + month.replace("-", ""), kind: "month", month, label, rows,
+      total: rows.reduce((a, r) => a + r.days, 0), pbs: ok.filter((w) => w.pb).map((w) => ({ user: w.user, pb: w.pb })),
+      sessions: events.filter((e) => e.date >= first && e.date <= last && (e.attended || []).length).length,
+      photo: best ? { id: best.id, photo: best.photo, user: best.user, reactions: Object.keys(best.reactions || {}).length } : null,
+      created: Date.now(), reactions: {}, comments: [],
+    };
+    if (!card.total) return; // nobody trained: no card
+    await items().setJSON("m/" + card.id, card);
+    later(notify(us, { title: `Your ${label.split(" ")[0]} in review`, body: `${card.total} workouts as a squad. Tap to see the month.`, url: "/#feed", tag: "month" }));
+  };
+  if (force) return run();
+  return doOnce("review", month, run);
 }

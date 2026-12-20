@@ -56,8 +56,8 @@ async function seedDemo() {
   const hist = { anthony: [1, 2, 3, 5, 6, 7, 8, 9, 10], ben: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], cal: [1, 3, 4, 5, 8, 9], dan: [2, 3, 4, 5, 6, 7] };
   for (const [u, ks] of Object.entries(hist)) for (const k of ks) await setDayCount(u, day(k), 1);
   // today's posts
-  const b = (await call("ben", "POST", "workouts", { activity: "Legs", note: "Squats PB 120kg 🦵", photo: photo("gym.jpg") })).workout;
-  const c = (await call("cal", "POST", "workouts", { activity: "Football", note: "5-a-side, won 7–4", photo: photo("football.jpg") })).workout;
+  const b = (await call("ben", "POST", "workouts", { activity: "Legs", note: "Finally 🦵", pb: "Squat 120kg", photo: photo("gym.jpg") })).workout;
+  const c = (await call("cal", "POST", "workouts", { activity: "Football", note: "5-a-side, won 7–4", tags: ["anthony"], photo: photo("football.jpg") })).workout;
   await call("dan", "POST", `workouts/${c.id}/vote`, { v: "up" });
   await call("dan", "POST", "workouts", { activity: "Swimming", note: "40 lengths", photo: photo("swim.jpg") });
   await call("cal", "POST", `workouts/${b.id}/vote`, { v: "up" });
@@ -76,8 +76,15 @@ async function seedDemo() {
   const monthEnd = new Date(Date.parse(today.slice(0, 8) + "01T12:00:00Z")); monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1); monthEnd.setUTCDate(0);
   await call("ben", "POST", "challenges", { title: "Most days in " + new Date(today + "T12:00:00Z").toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }), type: "most", from: today.slice(0, 8) + "01", to: monthEnd.toISOString().slice(0, 10) });
   await call("anthony", "POST", "challenges", { title: "5 days this week", type: "target", target: 5, from: day(6), to: day(-1) });
-  const { weeklyRecap } = await import("../netlify/lib/social.mjs");
+  await call("anthony", "POST", "goals", { target: 60, from: today.slice(0, 8) + "01", to: monthEnd.toISOString().slice(0, 10), title: "December push" });
+  const pl = (await call("ben", "POST", "polls", { question: "Which night for 5-a-side?", options: ["Tuesday", "Thursday", "Friday"] })).poll;
+  await call("cal", "POST", `polls/${pl.id}/vote`, { i: 1 }); await call("dan", "POST", `polls/${pl.id}/vote`, { i: 1 }); await call("ben", "POST", `polls/${pl.id}/vote`, { i: 0 });
+  const gs = (await call("anthony", "POST", "events", { activity: "Gym", date: today, time: "07:00", place: "PureGym" })).event;
+  await call("ben", "POST", `events/${gs.id}/respond`, { r: "going" }); await call("dan", "POST", `events/${gs.id}/respond`, { r: "going" });
+  await call("anthony", "POST", `events/${gs.id}/attendance`, { users: ["anthony", "ben"] });
+  const { weeklyRecap, monthlyReview } = await import("../netlify/lib/social.mjs");
   await weeklyRecap(Date.now(), () => {}, true);
+  await monthlyReview(Date.now(), () => {}, true);
   void items;
   console.log("Demo data ready: log in as anthony, ben, cal or dan (password: <name>pass123, admin: devpass123)");
 }

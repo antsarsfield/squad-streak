@@ -13,7 +13,7 @@ const TYPES = [
   ["Swimming", "waves"], ["Football", "volleyball"], ["Badminton", "feather"], ["Cycling", "bike"], ["Walking", "footprints"], ["Class", "activity"],
 ];
 const typeIcon = (a) => (TYPES.find(([n]) => n.toLowerCase() === String(a).toLowerCase()) || [0, "activity"])[1];
-const OFF = { holiday: ["Holiday", "plane"], ill: ["Illness", "thermometer"], injury: ["Injury", "bandage"] };
+const OFF = { holiday: ["Holiday", "plane"], ill: ["Illness", "thermometer"], injury: ["Injury", "bandage"], save: ["Streak save", "shield-check"] };
 const NOTIFS = [
   ["warn6", "6pm warning", "If your streak ends at midnight"],
   ["warn10", "10pm warning", "Last call before midnight"],
@@ -114,6 +114,10 @@ function bind() {
   on("[data-del]", del);
   on("[data-ev]", evAction);
   on("[data-who]", (b) => openFriend(b.dataset.who));
+  on("[data-story]", (b) => openStory(b.dataset.story));
+  on("[data-tagok]", (b) => { const [id, y] = b.dataset.tagok.split("|"); act(b, () => api(`workouts/${id}/tag`, { body: { yes: y === "1" } }), y === "1" ? "Counted for your streak too 🔥" : "Removed"); });
+  on("[data-att]", (b) => openAttendance(b.dataset.att));
+  on("[data-pollv]", (b) => { const [id, i] = b.dataset.pollv.split("|"); const p = S.polls.find((x) => x.id === id); act(null, () => api(`polls/${id}/vote`, { body: { i: p && p.votes[S.me.username] === +i ? null : +i } })); });
   on("[data-react]", react);
   on("[data-who-reacted]", (b) => openReactions(...b.dataset.whoReacted.split("|")));
   app.querySelectorAll("[data-react]").forEach((b) => {
@@ -132,7 +136,7 @@ function bind() {
 /* ---------- feed ---------- */
 function ring(u) {
   const s = status(u);
-  return `<button class="story ${s.state}" data-who="${esc(u)}" aria-label="${esc(member(u).name)}: ${s.current} day streak, ${s.state === "done" ? "trained today" : s.state === "risk" ? "streak at risk" : s.state === "off" ? "on time off" : "not posted yet"}">
+  return `<button class="story ${s.state}" data-story="${esc(u)}" aria-label="${esc(member(u).name)}: ${s.current} day streak, ${s.state === "done" ? "trained today" : s.state === "risk" ? "streak at risk" : s.state === "off" ? "on time off" : "not posted yet"}">
     <span class="ring">${avatar(u)}</span><span class="nm">${esc(u === S.me.username ? "You" : member(u).name)}</span><span class="sk">${ic("flame")}${s.current}</span></button>`;
 }
 function voteBar(kind, it) {
@@ -146,9 +150,17 @@ function voteBar(kind, it) {
   const who = v.length ? `<div class="voters">${v.map(([u, x]) => `<span class="${x.v === "up" ? "y" : "n"}">${esc(nameOf(u))}${x.reason ? ": " + esc(x.reason) : ""}</span>`).join(" · ")}</div>` : "";
   return `<div class="bar">${btns}${st}</div>${who}`;
 }
+function tagLine(w) {
+  const T = Object.entries(w.tags || {}).filter(([, v]) => v !== "no");
+  if (!T.length) return "";
+  const mine = (w.tags || {})[S.me.username];
+  return `<p class="tags">${ic("users")} with ${T.map(([u, v]) => `<b class="${v === "yes" ? "" : "unconf"}">${esc(nameOf(u))}</b>`).join(", ")}${T.some(([, v]) => v === "pending") ? ` <span class="mute small">(waiting to confirm)</span>` : ""}</p>
+    ${mine === "pending" ? `<div class="tagask"><span>Did you train together?</span><button class="btn sm pri" data-tagok="${w.id}|1">Yes, count it</button><button class="btn sm ghost" data-tagok="${w.id}|0">Not me</button></div>` : ""}`;
+}
 function post(w) {
   const canDel = w.user === S.me.username || S.me.role === "admin";
-  return `<article class="post">
+  return `<article class="post ${w.pb ? "pb" : ""}">
+    ${w.pb ? `<div class="pbbanner">🏆 New PB · ${esc(w.pb)}</div>` : ""}
     <div class="ph-hd"><button class="who" data-who="${esc(w.user)}">${avatar(w.user, "s")}<b>${esc(nameOf(w.user))}</b></button><span class="mute">${dayLabel(w.date)} · ${ago(w.created)}</span>
       ${canDel ? `<button class="iconbtn" data-del="w|${w.id}" aria-label="Delete this post">${ic("trash-2")}</button>` : ""}</div>
     <button class="ph" data-photo="${esc(w.photo)}" aria-label="Open photo"><img src="/api/photo/${esc(w.photo)}" alt="${esc(nameOf(w.user))}'s workout photo" loading="lazy" decoding="async">
@@ -157,6 +169,7 @@ function post(w) {
       <div class="stat3"><span><small>Workout</small><b>${esc(w.activity || "Workout")}</b></span><span><small>Taken</small><b>${new Date(w.takenAt || w.created).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" })}</b></span>
         <span><small>Streak</small><b class="fire">${ic("flame")}${w.status === "approved" ? streak(S.days[w.user] || {}, S.holidays.filter((h) => h.user === w.user), w.date, S.cfg.restDays).current : "–"}</b></span></div>
       ${w.note ? `<p class="cap"><b>${esc(nameOf(w.user))}</b> ${esc(w.note)}</p>` : ""}
+      ${tagLine(w)}
       ${w.status === "pending" ? voteBar("w", w) : `<p class="vstate ${w.status}">${w.status === "approved" ? ic("check") + "Approved" : ic("x") + "Not approved"}${Object.values(w.votes || {}).some((x) => x.reason) ? ": " + esc(Object.values(w.votes).filter((x) => x.reason).map((x) => x.reason).join(", ")) : ""}</p>`}
       ${social("w", w)}</div>
   </article>`;
@@ -185,8 +198,20 @@ function social(kind, it, slim = false) {
   </div>
   ${!slim && last.length ? `<button class="peek" data-comments="${kind}|${it.id}">${n > 2 ? `<span class="mute">View all ${n} comments</span>` : ""}${last.map((c) => `<span><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</span>`).join("")}</button>` : ""}`;
 }
+function monthCard(c) {
+  const nm = (u) => (u === S.me.username ? "You" : member(u).name);
+  const max = Math.max(1, ...c.rows.map((r) => r.days));
+  return `<article class="card recap month">
+    <p class="mute small">Month in review</p><h3>${esc(c.label)}</h3>
+    <div class="rstats"><div><small>Squad workouts</small><b>${c.total}</b></div><div><small>Sessions together</small><b>${c.sessions}</b></div><div><small>New PBs</small><b>${c.pbs.length}</b></div></div>
+    <div class="prog" style="margin-top:14px">${c.rows.map((r) => `<div class="pr">${avatar(r.user, "s")}<div><div class="mrow"><span>${esc(nm(r.user))}</span><span class="mute small">${ic("flame")}${r.streak} · ${r.kudos} reactions${r.sessions ? ` · ${r.sessions} sessions` : ""}</span></div><div class="pbar"><i style="width:${(r.days / max) * 100}%"></i></div></div><b>${r.days}</b></div>`).join("")}</div>
+    ${c.pbs.length ? `<p class="mute small" style="margin-top:12px">PBs</p>${c.pbs.map((x) => `<p>🏆 <b>${esc(nm(x.user))}</b> ${esc(x.pb)}</p>`).join("")}` : ""}
+    ${c.photo ? `<p class="mute small" style="margin-top:12px">Photo of the month · ${esc(nm(c.photo.user))}</p><button class="ph potw" data-photo="${esc(c.photo.photo)}" aria-label="Open photo of the month"><img src="/api/photo/${esc(c.photo.photo)}" alt="Photo of the month" loading="lazy"></button>` : ""}
+    ${social("m", c)}
+  </article>`;
+}
 function milestoneCard(c) {
-  const b = BADGES[c.badge] || { e: "🎉" };
+  const b = BADGES[c.badge] || { e: c.emoji || "🎉" };
   return `<article class="cele-row"><span class="emo" aria-hidden="true">${b.e}</span><div class="cele-txt"><p class="ct">${esc(c.text)}</p><p class="mute small">${ago(c.created)}</p></div>${social("m", c, true)}</article>`;
 }
 function recapCard(c) {
@@ -253,7 +278,7 @@ VIEWS.feed = () => {
   <div class="stories" aria-label="Today">${order.map(ring).join("")}</div>
   ${todo.length ? `<h2 class="lbl">Needs your vote</h2><div class="feed">${todo.map(([k, x]) => (k === "w" ? post(x) : timeOffCard(x))).join("")}</div><h2 class="lbl">Feed</h2>` : ""}
   ${offs.length ? `<div class="feed">${offs.map(timeOffCard).join("")}</div>` : ""}
-  ${ws.length || S.cards.length ? `<div class="feed">${[...ws.map((w) => [w.created, post(w)]), ...S.cards.map((c) => [c.created, c.kind === "recap" ? recapCard(c) : milestoneCard(c)])].sort((a, b) => b[0] - a[0]).map((x) => x[1]).join("")}</div>
+  ${ws.length || S.cards.length ? `<div class="feed">${[...ws.map((w) => [w.created, post(w)]), ...S.cards.map((c) => [c.created, c.kind === "recap" ? recapCard(c) : c.kind === "month" ? monthCard(c) : milestoneCard(c)])].sort((a, b) => b[0] - a[0]).map((x) => x[1]).join("")}</div>
     <div class="btns" style="margin:16px 0"><button class="btn ghost full" data-x="older">Load older</button></div>`
     : `<div class="empty">${ic("camera")}<h3>No posts yet</h3><p class="mute">Tap the camera to post your first workout.</p></div>`}`;
 };
@@ -280,9 +305,12 @@ VIEWS.streaks = () => {
     <h3>${headline}</h3>
     ${weekStrip(S.me.username)}
     <p class="mute">${me.restLeft} of ${S.cfg.restDays} rest days left this week</p>
+    ${saveAvailable() ? `<button class="linkbtn" data-x="newSave" style="margin-top:8px">Missed a day? Ask for a streak save</button>` : ""}
   </section>
   <div class="card squad"><div class="row sp"><div><small class="mute">Squad streak</small><div class="sq">${ic("flame")}<b>${S.group.current}</b><span class="mute">day${S.group.current === 1 ? "" : "s"}</span></div></div><span class="mute small">Best ${S.group.best}</span></div>
     <p class="mute small">Days in a row everyone's streak stayed alive.</p></div>
+  <div class="row sp lbl"><span>Squad goals</span><button class="btn sm" data-x="newGoal">${ic("plus")}New</button></div>
+  ${S.goals.length ? `<div class="stack" style="margin-top:0">${S.goals.map(goalCard).join("")}</div>` : `<p class="mute">Set a target for the whole squad, like 100 workouts this month.</p>`}
   <div class="row sp lbl"><span>Challenges</span><button class="btn sm" data-x="newChallenge">${ic("plus")}New</button></div>
   ${S.challenges.length ? `<div class="stack" style="margin-top:0">${S.challenges.map(challengeCard).join("")}</div>` : `<p class="mute">No challenges yet. Start one, like "most days in January".</p>`}
   <h2 class="lbl">Leaderboard</h2>
@@ -294,6 +322,27 @@ VIEWS.streaks = () => {
   </div>`).join("")}</div>
   <div class="btns" style="margin-top:12px"><button class="btn full" data-go="rules">${ic("circle-help")}How streaks work</button></div>`;
 };
+function saveAvailable() {
+  const used = S.holidays.some((h) => h.user === S.me.username && h.kind === "save" && h.status !== "denied" && new Date(h.created).toISOString().slice(0, 7) === S.today.slice(0, 7));
+  return !used && saveDays().length > 0;
+}
+function saveDays() {
+  const { workouts, holidays } = coveredDays(S.days[S.me.username] || {}, S.holidays.filter((h) => h.user === S.me.username));
+  const pend = new Set(S.holidays.filter((h) => h.user === S.me.username && h.status === "pending").map((h) => h.from));
+  return [1, 2, 3].map((k) => addDays(S.today, -k)).filter((d) => !workouts.has(d) && !holidays.has(d) && !pend.has(d));
+}
+function goalCard(g) {
+  const total = S.members.reduce((a, m) => a + daysIn(S.days[m.username], g.from, g.to < S.today ? g.to : S.today), 0);
+  const pct = Math.min(100, (total / g.target) * 100), left = Math.round((Date.parse(g.to) - Date.parse(S.today)) / 864e5) + 1;
+  const canDel = g.by === S.me.username || S.me.role === "admin";
+  return `<article class="card goal ${total >= g.target ? "hit" : ""}">
+    <div class="row sp"><div><h3>${g.title ? esc(g.title) : `${g.target} workouts`}</h3><p class="mute small">${dayLabel(g.from)} to ${dayLabel(g.to)} · ${total >= g.target ? "Smashed it 🎯" : g.done ? "Finished" : left === 1 ? "Last day" : `${left} days left`}</p></div>
+    ${canDel && !g.done ? `<button class="iconbtn" data-x="delGoal" data-id="${g.id}" aria-label="Remove goal">${ic("trash-2")}</button>` : ""}</div>
+    <div class="gnum"><b>${total}</b><span class="mute">/ ${g.target} workouts</span></div>
+    <div class="pbar big"><i style="width:${pct}%"></i></div>
+    <div class="contrib">${S.members.map((m) => [m.username, daysIn(S.days[m.username], g.from, g.to < S.today ? g.to : S.today)]).sort((a, b) => b[1] - a[1]).map(([u, n]) => `<span>${avatar(u, "xs")}${n}</span>`).join("")}</div>
+  </article>`;
+}
 function challengeCard(c) {
   const us = S.members.map((m) => m.username);
   const rows = (c.done && c.rows) ? c.rows : us.map((u) => ({ user: u, days: daysIn(S.days[u], c.from, c.to < S.today ? c.to : S.today) })).sort((a, b) => b.days - a.days);
@@ -317,6 +366,9 @@ VIEWS.rules = () => `
     <h3>Posts</h3><p>Live camera photos only, no uploads from your gallery. The app stamps the date and time on the photo. Adding a caption and workout type is optional. One post counts per day; extra posts just show in the feed. ${S.cfg.need ? `A post needs ${S.cfg.need} approval${S.cfg.need > 1 ? "s" : ""} from the group.` : ""}</p>
     <h3>Warnings</h3><p>At 6pm and 10pm if your streak ends at midnight, when you've used your last rest day, and when your time off is ending. Friends get a heads-up when your streak is at risk so they can nudge you. You can turn each one off in Me, and there's a daily summary if you want it.</p>
     <h3>Badges and challenges</h3><p>Badges for your first post, 7, 30, 100 and 365-day streaks, 25 and 100 workouts, topping the month and winning challenges. Everyone sees a card in the feed when you earn one. Anyone can start a challenge, either most training days in a period or a target everyone tries to hit. The squad streak counts the days in a row that everyone's streak stayed alive. Every Sunday at 8pm there's a recap of the week.</p>
+    <h3>Streak saves</h3><p>Once a month you can ask the squad to save one missed day from the last 3 days. Like time off, it needs a majority yes within 48 hours.</p>
+    <h3>Training together</h3><p>Tag the friends you trained with. Once they confirm, the post counts for their streak too. After a planned session the organiser marks who turned up.</p>
+    <h3>Stories</h3><p>Tap someone's ring to see every photo from their current streak. When a streak ends, its story disappears for everyone else but stays on your own profile.</p>
     <h3>Time off</h3><p>Ask for time off for illness, a holiday or an injury, from 1 to ${Math.min(14, S.cfg.maxHoliday)} days. It needs a majority yes vote from the rest of the group, and voting closes after 48 hours. Approved days protect your streak and don't use up rest days.</p>
   </div>`;
 
@@ -339,6 +391,8 @@ function eventCard(e) {
       </div>
     </div>
     ${alts.map(([u, x]) => `<div class="alt"><span>${ic("repeat")} <b>${esc(nameOf(u))}</b> ${u === S.me.username ? "suggested" : "suggests"} ${dayLabel(x.date)}${x.time ? " " + esc(x.time) : ""}${x.note ? ": " + esc(x.note) : ""}</span>${canMove && !past ? `<button class="btn sm" data-ev="move|${e.id}|${x.date}|${esc(x.time || "")}">Move</button>` : ""}</div>`).join("")}
+    ${e.attended ? `<p class="att">${ic("check")} Turned up: ${e.attended.length ? e.attended.map((u) => esc(nameOf(u))).join(", ") : "nobody"}${Object.entries(R).filter(([u, x]) => x.r === "going" && !e.attended.includes(u)).length ? `<br><span class="noshow">Said they'd come: ${Object.entries(R).filter(([u, x]) => x.r === "going" && !e.attended.includes(u)).map(([u]) => esc(nameOf(u))).join(", ")}</span>` : ""}</p>` : ""}
+    ${canMove && e.date <= S.today ? `<button class="btn sm" data-att="${e.id}" style="margin-top:10px">${ic("users")}${e.attended ? "Edit who turned up" : "Who turned up?"}</button>` : ""}
     ${past ? "" : `<div class="seg" role="group" aria-label="Your answer">
       <button class="${mine && mine.r === "going" ? "on y" : ""}" data-ev="going|${e.id}">I'm in</button>
       <button class="${mine && mine.r === "alt" ? "on" : ""}" data-ev="alt|${e.id}">Other time</button>
@@ -346,10 +400,24 @@ function eventCard(e) {
     ${canMove && !past ? `<div class="row" style="margin-top:6px"><button class="btn ghost sm" data-ev="cancel|${e.id}">${ic("trash-2")}Cancel${e.series && S.series.some((x) => x.id === e.series) ? " this week" : ""}</button>${e.series && S.series.some((x) => x.id === e.series) ? `<button class="btn ghost sm" data-x="stopSeries" data-id="${e.series}">Stop repeating</button>` : ""}</div>` : ""}
   </article>`;
 }
+function pollCard(p) {
+  const counts = p.options.map((_, i) => Object.values(p.votes).filter((v) => v === i).length), total = counts.reduce((a, b) => a + b, 0);
+  const mine = p.votes[S.me.username], closed = p.closed || Date.now() > p.closes, mineOwn = p.by === S.me.username || S.me.role === "admin";
+  const win = Math.max(...counts);
+  return `<article class="card poll">
+    <p class="mute small">${ic("activity")} Poll by ${esc(nameOf(p.by))} · ${closed ? "Closed" : `${Math.max(1, Math.round((p.closes - Date.now()) / 3600e3))}h left`}</p>
+    <h3>${esc(p.question)}</h3>
+    <div class="opts2">${p.options.map((o, i) => `<button class="popt ${mine === i ? "on" : ""} ${closed && counts[i] === win && win > 0 ? "win" : ""}" ${closed ? "disabled" : `data-pollv="${p.id}|${i}"`} aria-pressed="${mine === i}">
+      <i style="width:${total ? (counts[i] / total) * 100 : 0}%"></i><span>${esc(o)}</span><b>${counts[i]}</b></button>`).join("")}</div>
+    <p class="mute small">${total} of ${S.members.length} voted${Object.keys(p.votes).length ? ": " + Object.keys(p.votes).map((u) => esc(nameOf(u))).join(", ") : ""}</p>
+    ${mineOwn ? `<div class="row" style="margin-top:6px">${!closed ? `<button class="btn ghost sm" data-x="closePoll" data-id="${p.id}">Close poll</button>` : ""}<button class="btn ghost sm" data-x="planFromPoll" data-id="${p.id}">Make it a plan</button><button class="iconbtn" data-x="delPoll" data-id="${p.id}" aria-label="Delete poll">${ic("trash-2")}</button></div>` : ""}
+  </article>`;
+}
 VIEWS.plans = () => {
   const up = S.events.filter((e) => e.date >= S.today), past = S.events.filter((e) => e.date < S.today).reverse();
   return `
-  <div class="row sp" style="margin-top:16px"><h2>Plans</h2><button class="btn pri sm" data-x="newEvent">${ic("plus")}Suggest</button></div>
+  <div class="row sp" style="margin-top:16px"><h2>Plans</h2><div class="row"><button class="btn sm" data-x="newPoll">Poll</button><button class="btn pri sm" data-x="newEvent">${ic("plus")}Suggest</button></div></div>
+  ${S.polls.length ? `<div class="stack">${S.polls.map(pollCard).join("")}</div>` : ""}
   ${up.length ? `<div class="stack">${up.map(eventCard).join("")}</div>` : `<div class="empty">${ic("calendar-days")}<h3>Nothing planned</h3><p class="mute">Suggest a session and see who's in.</p></div>`}
   ${past.length ? `<details style="margin-top:16px"><summary>Past (${past.length})</summary><div class="stack">${past.map(eventCard).join("")}</div></details>` : ""}`;
 };
@@ -487,12 +555,22 @@ function openFriend(u) {
     ${!me && s.atRisk ? `<p class="riskline">Their streak ends at midnight</p>` : ""}
     ${!me ? `<button class="btn ${s.atRisk ? "pri" : ""} full" id="nudge">👊 Nudge ${esc(m.name)}</button>` : ""}
   </div>
-  <div class="pstats"><div><b>${total}</b><small>Workouts</small></div><div><b>${month}</b><small>This month</small></div><div><b>${bestM ? bestM[1] : 0}</b><small>${bestM ? "Best: " + new Date(bestM[0] + "-15").toLocaleDateString("en-GB", bestM[0].slice(0, 4) === S.today.slice(0, 4) ? { month: "short" } : { month: "short", year: "numeric" }) : "Best month"}</small></div><div><b id="fav">…</b><small>Favourite</small></div></div>
+  <div class="pstats"><div><b>${total}</b><small>Workouts</small></div><div><b>${month}</b><small>This month</small></div><div><b>${bestM ? bestM[1] : 0}</b><small>${bestM ? "Best: " + new Date(bestM[0] + "-15").toLocaleDateString("en-GB", bestM[0].slice(0, 4) === S.today.slice(0, 4) ? { month: "short" } : { month: "short", year: "numeric" }) : "Best month"}</small></div><div><b id="fav">…</b><small>Favourite</small></div><div><b id="ses">…</b><small>Sessions</small></div><div><b id="pbn">…</b><small>PBs</small></div></div>
+  <div id="pblist"></div>
+  ${me ? `<h3 class="lbl">Your streak stories</h3><div id="runs"><p class="mute small">Loading…</p></div>` : ""}
   <h3 class="lbl">Last 6 months</h3>${heatmap(u)}
   <h3 class="lbl">Badges</h3>
   <div class="badges">${Object.entries(BADGES).map(([k, b]) => `<div class="bdg ${earned[k] ? "on" : ""}" title="${esc(b.d)}"><span>${b.e}</span><small>${esc(b.t)}${earned[k] && earned[k].n > 1 ? ` ×${earned[k].n}` : ""}</small></div>`).join("")}</div>`, (el, close) => {
     const n = $("#nudge", el); if (n) n.onclick = async () => { n.disabled = true; try { await api("nudge/" + u, { body: {} }); toast("Nudge sent 👊"); close(); } catch (e) { toast(e.message); n.disabled = false; } };
-    api("profile/" + encodeURIComponent(u)).then((p) => { const f = Object.entries(p.types).sort((a, b) => b[1] - a[1])[0]; $("#fav", el).textContent = f ? f[0] : "–"; }).catch(() => { $("#fav", el).textContent = "–"; });
+    api("profile/" + encodeURIComponent(u)).then((p) => {
+      const f = Object.entries(p.types).sort((a, b) => b[1] - a[1])[0]; $("#fav", el).textContent = f ? f[0] : "–";
+      $("#ses", el).textContent = p.sessions; $("#pbn", el).textContent = p.pbs.length;
+      if (p.pbs.length) $("#pblist", el).innerHTML = `<h3 class="lbl">Personal bests</h3><div class="card list">${p.pbs.map((x) => `<div class="li"><span>🏆 <b>${esc(x.pb)}</b></span><span class="mute small">${dayLabel(x.date)}</span></div>`).join("")}</div>`;
+    }).catch(() => { $("#fav", el).textContent = "–"; });
+    if (me) api("story/" + encodeURIComponent(u)).then((r) => {
+      $("#runs", el).innerHTML = r.runs.length ? `<p class="mute small" style="margin-bottom:8px">Only you can see stories from streaks that have ended.</p><div class="card list">${r.runs.map((x) => `<button class="li" data-run="${x.from}"><span class="row">${ic("flame")}<b>${x.len} days</b>${x.live ? ' <span class="chip ok">Live</span>' : ""}</span><span class="mute small">${dayLabel(x.from)} to ${x.live ? "now" : dayLabel(x.to)}</span></button>`).join("")}</div>` : `<p class="mute small">Your streaks of 2 days or more will appear here.</p>`;
+      el.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => { close(); openStory(u, b.dataset.run); });
+    }).catch(() => {});
   });
 }
 const EXTRA = {
@@ -507,6 +585,13 @@ const EXTRA = {
   },
   newEvent: () => openEvent(),
   newChallenge: () => openChallenge(),
+  newGoal: () => openGoal(),
+  delGoal: (b) => { if (confirm("Remove this squad goal?")) act(b, () => api("goals/" + b.dataset.id, { method: "DELETE" }), "Removed"); },
+  newSave: () => openSave(),
+  newPoll: () => openPoll(),
+  closePoll: (b) => act(b, () => api(`polls/${b.dataset.id}/close`, { body: {} }), "Poll closed"),
+  delPoll: (b) => { if (confirm("Delete this poll?")) act(b, () => api("polls/" + b.dataset.id, { method: "DELETE" }), "Deleted"); },
+  planFromPoll: (b) => { const p = S.polls.find((x) => x.id === b.dataset.id); const counts = p.options.map((_, i) => Object.values(p.votes).filter((v) => v === i).length); openEvent(p.options[counts.indexOf(Math.max(...counts))]); },
   delChallenge: (b) => { if (confirm("Remove this challenge?")) act(b, () => api("challenges/" + b.dataset.id, { method: "DELETE" }), "Removed"); },
   stopSeries: (b) => { if (confirm("Stop repeating this every week? This week's session stays.")) act(b, () => api(`series/${b.dataset.id}/stop`, { body: {} }), "Stopped repeating"); },
   myProfile: () => openFriend(S.me.username),
@@ -626,6 +711,9 @@ function compose(photo, takenAt, cam, closeCam, restart) {
     <img class="shot" src="${photo}" alt="Your photo">
     <div class="compose-bot">
       <div class="types" role="group" aria-label="Workout type (optional)">${TYPES.map(([n, i]) => `<button class="opt" aria-pressed="false" data-t="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("")}</div>
+      <div class="types" role="group" aria-label="Trained with (optional)"><span class="tlabel">With</span>${S.members.filter((m) => m.username !== S.me.username).map((m) => `<button class="opt" aria-pressed="false" data-tag="${esc(m.username)}">${avatar(m.username, "xs")}${esc(m.name)}</button>`).join("")}
+        <button class="opt pbopt" aria-pressed="false" id="pbt">🏆 New PB</button></div>
+      <input class="in cap-in hide" id="pbin" maxlength="60" placeholder="Your PB, e.g. Squat 120kg or 5k in 24:10" aria-label="Personal best" style="margin-bottom:8px">
       <div class="row"><input class="in cap-in" id="cap" maxlength="280" placeholder="Add a caption…" aria-label="Caption">
       <button class="send" id="send" aria-label="Post">${ic("check")}</button></div>
       <p class="err" id="err"></p>
@@ -635,22 +723,27 @@ function compose(photo, takenAt, cam, closeCam, restart) {
     cam.querySelectorAll("[data-t]").forEach((x) => x.setAttribute("aria-pressed", "false"));
     b.setAttribute("aria-pressed", String(!was)); type = was ? null : b.dataset.t;
   });
+  cam.querySelectorAll("[data-tag]").forEach((b) => b.onclick = () => b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"));
+  $("#pbt", cam).onclick = (e) => { const on = e.currentTarget.getAttribute("aria-pressed") !== "true"; e.currentTarget.setAttribute("aria-pressed", on); $("#pbin", cam).classList.toggle("hide", !on); if (on) $("#pbin", cam).focus(); };
   cam.querySelector('[data-c="retake"]').onclick = () => { closeCam(); openCamera(); };
   $("#send", cam).onclick = async (e) => {
     const btn = e.currentTarget; btn.disabled = true; btn.classList.add("busy");
     try {
       const d = new Date(takenAt), date = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(d);
-      const r = await api("workouts", { body: { activity: type || "", note: $("#cap", cam).value, photo, date, takenAt } });
+      const tags = [...cam.querySelectorAll('[data-tag][aria-pressed="true"]')].map((x) => x.dataset.tag);
+      const pb = $("#pbt", cam).getAttribute("aria-pressed") === "true" ? $("#pbin", cam).value.trim() : "";
+      if ($("#pbt", cam).getAttribute("aria-pressed") === "true" && !pb) throw new Error("Say what your PB was, or turn PB off");
+      const r = await api("workouts", { body: { activity: type || "", note: $("#cap", cam).value, photo, date, takenAt, tags, pb } });
       closeCam(); toast(r.workout.status === "approved" ? "Posted 🔥" : "Posted. Waiting for the squad");
       tab = "feed"; history.replaceState(null, "", "#feed"); await load(); window.scrollTo(0, 0);
     } catch (err) { $("#err", cam).textContent = err.message; btn.disabled = false; btn.classList.remove("busy"); }
   };
 }
 
-function openEvent() {
+function openEvent(prefill = "") {
   sheet(`<h2>Suggest a session</h2>
     <div class="types wrapit" id="et">${TYPES.slice(3).concat([["Gym", "dumbbell"]]).map(([n, i], k) => `<button type="button" class="opt" aria-pressed="${k === 0}" data-a="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("")}</div>
-    <div class="fld"><input class="in" id="eo" maxlength="40" placeholder="Or type something else" aria-label="Activity"></div>
+    <div class="fld"><input class="in" id="eo" maxlength="40" placeholder="Or type something else" aria-label="Activity" value="${esc(prefill)}"></div>
     <div class="grid2 fld"><div><label class="f" for="ed">Date</label><input class="in" id="ed" type="date" min="${S.today}" value="${addDays(S.today, 1)}"></div><div><label class="f" for="etm">Time</label><input class="in" id="etm" type="time" value="19:00"></div></div>
     <div class="fld"><input class="in" id="ep" maxlength="80" placeholder="Where (optional)" aria-label="Where"></div>
     <div class="fld"><input class="in" id="en" maxlength="280" placeholder="Note (optional)" aria-label="Note"></div>
@@ -741,6 +834,96 @@ async function renderJoin(token) {
     try { await api("join", { body: { token, name: $("#jn").value, username: $("#ju").value.trim().toLowerCase(), password: $("#jp").value } }); history.replaceState(null, "", "#feed"); await load(); route(); toast("Welcome to the squad 🔥"); }
     catch (err) { $("#jerr").textContent = err.message; btn.disabled = false; }
   };
+}
+
+function openSave() {
+  const ds = saveDays();
+  sheet(`<h2>Streak save</h2><p class="mute">Forgot to post, or couldn't? Ask the squad to save one missed day from the last 3 days. You get one a month, and it needs a majority yes within 48 hours.</p>
+    <div class="types wrapit" style="margin-top:12px">${ds.map((d, i) => `<button class="opt" aria-pressed="${i === 0}" data-sd="${d}">${dayLabel(d)}</button>`).join("")}</div>
+    <div class="fld"><input class="in" id="sr" maxlength="200" placeholder="What happened? (they'll see it)" aria-label="Reason"></div>
+    <p class="err" id="serr"></p><button class="btn pri full" id="ssend">Ask the squad</button>`, (el, close) => {
+    let d = ds[0];
+    el.querySelectorAll("[data-sd]").forEach((b) => b.onclick = () => { el.querySelectorAll("[data-sd]").forEach((x) => x.setAttribute("aria-pressed", x === b)); d = b.dataset.sd; });
+    $("#ssend", el).onclick = async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try { await api("holidays", { body: { kind: "save", from: d, to: d, reason: $("#sr", el).value } }); close(); toast("Sent. Voting closes in 48 hours"); await load(); }
+      catch (err) { $("#serr", el).textContent = err.message; btn.disabled = false; }
+    };
+  });
+}
+function openGoal() {
+  const mEnd = new Date(S.today.slice(0, 8) + "01T12:00:00Z"); mEnd.setUTCMonth(mEnd.getUTCMonth() + 1); mEnd.setUTCDate(0);
+  const suggest = S.members.length * 15;
+  sheet(`<h2>New squad goal</h2><p class="mute">One target for everyone. Every approved training day counts towards it.</p>
+    <div class="fld"><label class="f" for="gt">Workouts as a squad</label><input class="in" id="gt" type="number" min="1" max="5000" value="${suggest}" inputmode="numeric"></div>
+    <div class="grid2 fld"><div><label class="f" for="gf">From</label><input class="in" id="gf" type="date" value="${S.today.slice(0, 8)}01"></div><div><label class="f" for="gto">To</label><input class="in" id="gto" type="date" min="${S.today}" value="${mEnd.toISOString().slice(0, 10)}"></div></div>
+    <div class="fld"><input class="in" id="gn" maxlength="60" placeholder="Name (optional), e.g. December push" aria-label="Goal name"></div>
+    <p class="err" id="gerr"></p><button class="btn pri full" id="gsend">Set the goal</button>`, (el, close) => {
+    $("#gsend", el).onclick = async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try { await api("goals", { body: { target: +$("#gt", el).value, from: $("#gf", el).value, to: $("#gto", el).value, title: $("#gn", el).value } }); close(); toast("Goal set"); await load(); }
+      catch (err) { $("#gerr", el).textContent = err.message; btn.disabled = false; }
+    };
+  });
+}
+function openPoll() {
+  sheet(`<h2>New poll</h2>
+    <div class="fld"><input class="in" id="pq" maxlength="120" placeholder="Question, e.g. Which night for football?" aria-label="Question"></div>
+    <div id="pos">${[0, 1, 2].map((i) => `<div class="fld"><input class="in po" maxlength="60" placeholder="Option ${i + 1}${i > 1 ? " (optional)" : ""}" aria-label="Option ${i + 1}"></div>`).join("")}</div>
+    <button class="linkbtn" id="padd" style="margin-top:10px">+ Add an option</button>
+    <p class="mute small" style="margin-top:8px">Closes after 48 hours. Everyone gets a notification.</p>
+    <p class="err" id="perr"></p><button class="btn pri full" id="psend">Ask the squad</button>`, (el, close) => {
+    $("#padd", el).onclick = () => { if (el.querySelectorAll(".po").length >= 6) return; const d = document.createElement("div"); d.className = "fld"; d.innerHTML = `<input class="in po" maxlength="60" placeholder="Option ${el.querySelectorAll(".po").length + 1} (optional)">`; $("#pos", el).append(d); d.querySelector("input").focus(); };
+    $("#psend", el).onclick = async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try { await api("polls", { body: { question: $("#pq", el).value, options: [...el.querySelectorAll(".po")].map((x) => x.value) } }); close(); toast("Poll sent"); await load(); }
+      catch (err) { $("#perr", el).textContent = err.message; btn.disabled = false; }
+    };
+  });
+}
+function openAttendance(id) {
+  const e = S.events.find((x) => x.id === id); if (!e) return;
+  const R = e.responses || {}, pre = e.attended || S.members.filter((m) => (R[m.username] || {}).r === "going").map((m) => m.username);
+  sheet(`<h2>Who turned up?</h2><p class="mute">${esc(e.activity)} · ${dayLabel(e.date)}${e.time ? " " + esc(e.time) : ""}</p>
+    <div class="card list" style="margin-top:12px">${S.members.map((m) => `<div class="li"><span class="row">${avatar(m.username, "s")}${esc(nameOf(m.username))}${(R[m.username] || {}).r === "going" ? ' <span class="mute small">said yes</span>' : ""}</span><button class="sw" role="switch" aria-checked="${pre.includes(m.username)}" data-au="${esc(m.username)}" aria-label="${esc(m.name)} turned up"></button></div>`).join("")}</div>
+    <button class="btn pri full" id="asave" style="margin-top:14px">Save</button>`, (el, close) => {
+    el.querySelectorAll("[data-au]").forEach((b) => b.onclick = () => b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true"));
+    $("#asave", el).onclick = async (ev) => {
+      const users = [...el.querySelectorAll('[data-au][aria-checked="true"]')].map((x) => x.dataset.au);
+      ev.currentTarget.disabled = true;
+      try { await api(`events/${id}/attendance`, { body: { users } }); close(); toast("Saved"); await load(); } catch (err) { toast(err.message); ev.currentTarget.disabled = false; }
+    };
+  });
+}
+
+/* ---------- streak story: every photo from someone's current streak ---------- */
+async function openStory(u, from) {
+  let r;
+  try { r = await api("story/" + encodeURIComponent(u) + (from ? "?from=" + from : "")); } catch (e) { return toast(e.message); }
+  if (!r.run || !r.posts.length) return openFriend(u);
+  const posts = r.posts, start = Date.parse(r.run.from + "T12:00:00Z");
+  let i = from ? 0 : posts.length - 1, timer = null;
+  const v = document.createElement("div"); v.className = "storyv"; v.setAttribute("role", "dialog"); v.setAttribute("aria-label", `${member(u).name}'s streak story`);
+  document.body.append(v); document.body.classList.add("noscroll");
+  const close = () => { clearTimeout(timer); v.remove(); document.body.classList.remove("noscroll"); document.removeEventListener("keydown", key); };
+  const go = (n) => { if (n < 0) n = 0; if (n >= posts.length) return close(); i = n; draw(); };
+  const key = (e) => { if (e.key === "Escape") close(); if (e.key === "ArrowRight") go(i + 1); if (e.key === "ArrowLeft") go(i - 1); };
+  document.addEventListener("keydown", key);
+  function draw() {
+    clearTimeout(timer);
+    const p = posts[i], dayN = Math.round((Date.parse(p.date + "T12:00:00Z") - start) / 864e5) + 1;
+    v.innerHTML = `<div class="sbars">${posts.map((_, k) => `<i class="${k < i ? "done" : k === i ? "now" : ""}"></i>`).join("")}</div>
+      <div class="shead"><button class="who" data-sw>${avatar(u, "s")}<span><b>${esc(member(u).name)}</b><small>${r.run.live ? "" : "Ended streak · "}Day ${dayN} of ${r.run.len} ${ic("flame")}</small></span></button><button class="cbtn" data-sx aria-label="Close">${ic("x")}</button></div>
+      <img src="/api/photo/${esc(p.photo)}" alt="${esc(p.activity)} on ${dayLabel(p.date)}">
+      <div class="sfoot">${p.pb ? `<span class="pbbanner sm">🏆 ${esc(p.pb)}</span>` : ""}<b>${esc(p.activity && p.activity !== "Workout" ? p.activity : "Workout")} · ${dayLabel(p.date)}</b>${p.user !== u ? `<span>with ${esc(nameOf(p.user))}</span>` : ""}${p.note ? `<span>${esc(p.note)}</span>` : ""}</div>
+      <button class="snav l" aria-label="Previous"></button><button class="snav r" aria-label="Next"></button>`;
+    v.querySelector("[data-sx]").onclick = close;
+    v.querySelector("[data-sw]").onclick = () => { close(); openFriend(u); };
+    v.querySelector(".snav.l").onclick = () => go(i - 1);
+    v.querySelector(".snav.r").onclick = () => go(i + 1);
+    timer = setTimeout(() => go(i + 1), 4500);
+  }
+  draw();
 }
 
 /* ---------- login ---------- */

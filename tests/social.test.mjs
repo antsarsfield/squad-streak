@@ -87,6 +87,66 @@ test("social features", async () => {
   assert.equal((await call("b", "POST", `series/${e.series}/stop`)).status, 403);
   assert.equal((await call("a", "POST", `series/${e.series}/stop`)).status, 200);
 
+  // training partner: cal is tagged, confirms, and gets the day too once the post is approved
+  const tw = (await call("a", "POST", "workouts", { activity: "Football", photo, tags: ["cal", "nobody"], pb: "5k in 24:10" })).body.workout;
+  assert.deepEqual(Object.keys(tw.tags), ["cal"]); assert.equal(tw.pb, "5k in 24:10");
+  await call("c", "POST", `workouts/${tw.id}/tag`, { yes: true });
+  assert.equal(((await call("a", "GET", "state")).body.days.cal || {})[today], undefined); // not approved yet
+  await call("b", "POST", `workouts/${tw.id}/vote`, { v: "up" });
+  st = (await call("a", "GET", "state")).body;
+  assert.equal(st.days.cal[today], 1); assert.equal(st.days.anthony[today], 1);
+  assert.equal((await call("b", "POST", `workouts/${tw.id}/tag`, { yes: true })).status, 400); // ben wasn't tagged
+  await call("c", "POST", `workouts/${tw.id}/tag`, { yes: false }); // cal takes it back
+  assert.equal(((await call("a", "GET", "state")).body.days.cal || {})[today], undefined);
+  await call("c", "POST", `workouts/${tw.id}/tag`, { yes: true });
+  assert.deepEqual((await call("a", "GET", "profile/anthony")).body.pbs.map((x) => x.pb), ["5k in 24:10"]);
+
+  // streak save: one missed day in the last 3, once a month, majority vote
+  assert.equal((await call("a", "POST", "holidays", { kind: "save", from: day(5), to: day(5) })).status, 400); // too far back
+  assert.equal((await call("b", "POST", "holidays", { kind: "save", from: day(1), to: day(1) })).status, 400); // ben trained that day
+  const sv = (await call("a", "POST", "holidays", { kind: "save", from: day(1), to: day(1), reason: "Forgot to post" })).body.holiday;
+  assert.equal(sv.status, "pending");
+  assert.equal((await call("a", "POST", "holidays", { kind: "save", from: day(2), to: day(2) })).status, 400); // once a month
+  await call("b", "POST", `holidays/${sv.id}/vote`, { v: "up" }); await call("c", "POST", `holidays/${sv.id}/vote`, { v: "up" });
+  st = (await call("a", "GET", "state")).body;
+  assert.equal(st.holidays.find((h) => h.id === sv.id).status, "approved");
+
+  // who turned up
+  const ev = (await call("a", "POST", "events", { activity: "Badminton", date: today, time: "19:00" })).body.event;
+  assert.equal((await call("b", "POST", `events/${ev.id}/attendance`, { users: ["ben"] })).status, 403);
+  assert.deepEqual((await call("a", "POST", `events/${ev.id}/attendance`, { users: ["anthony", "cal", "ghost"] })).body.event.attended, ["anthony", "cal"]);
+  assert.equal((await call("a", "GET", "profile/cal")).body.sessions, 1);
+
+  // group goal: reached once the squad's training days add up
+  const g = (await call("b", "POST", "goals", { target: 3, from: today, to: today, title: "Today" })).body.goal;
+  await social.checkGoals(() => {});
+  st = (await call("a", "GET", "state")).body;
+  assert.ok(st.goals.find((x) => x.id === g.id).reachedAt);
+  assert.ok(st.cards.some((c) => c.goal === g.id && c.text.includes("smashed")));
+
+  // polls
+  const pl = (await call("b", "POST", "polls", { question: "Which night for football?", options: ["Tue", "Thu", ""] })).body.poll;
+  assert.equal(pl.options.length, 2);
+  assert.equal((await call("a", "POST", `polls/${pl.id}/vote`, { i: 1 })).body.poll.votes.anthony, 1);
+  assert.equal((await call("a", "POST", `polls/${pl.id}/vote`, { i: 5 })).status, 400);
+  assert.equal((await call("c", "POST", `polls/${pl.id}/close`)).status, 403);
+  await call("b", "POST", `polls/${pl.id}/close`);
+  assert.equal((await call("c", "POST", `polls/${pl.id}/vote`, { i: 0 })).status, 400);
+
+  // streak story: live streaks are visible to everyone, ended ones only to their owner
+  const story = (await call("a", "GET", "story/ben")).body;
+  assert.ok(story.run.live); assert.ok(story.posts.some((x) => x.activity === "Legs"));
+  await core.setDayCount("cal", day(20), 1); await core.setDayCount("cal", day(19), 1);
+  assert.equal((await call("a", "GET", "story/cal?from=" + day(20))).status, 403);
+  const mine = (await call("c", "GET", "story/cal?from=" + day(20))).body;
+  assert.equal(mine.run.len, 2); assert.ok(mine.runs.length >= 1);
+
+  // month in review (forced; normally on the 1st)
+  for (let k = 1; k <= 3; k++) await core.setDayCount("ben", new Date(Date.parse(today.slice(0, 8) + "01T12:00:00Z") - k * 864e5).toISOString().slice(0, 10), 1);
+  await social.monthlyReview(Date.now(), () => {}, true);
+  const mr = (await call("a", "GET", "state")).body.cards.find((c) => c.kind === "month");
+  assert.ok(mr && mr.total >= 3);
+
   // weekly recap (forced, since it's normally Sunday 8pm)
   await social.weeklyRecap(Date.now(), () => {}, true);
   st = (await call("a", "GET", "state")).body;

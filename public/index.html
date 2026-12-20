@@ -349,6 +349,59 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 .bdg.on{opacity:1;filter:none;background:color-mix(in srgb,var(--or) 12%,var(--card2))}
 .bdg span{font-size:28px;line-height:1}
 .bdg small{font-size:11px;font-weight:600;line-height:1.2}
+
+/* PBs, tags, goals, polls, attendance */
+.av.xs{width:22px;height:22px;font-size:11px;border-width:0}
+.tlabel{flex:none;align-self:center;font-size:13px;font-weight:600;color:#a6adbb;padding:0 2px}
+.compose-bot .opt .av{margin-left:-6px}
+.pbopt[aria-pressed=true]{background:#f5b301!important;border-color:#f5b301!important;color:#1d1400!important}
+.post.pb{position:relative;margin:10px 8px;border:2px solid #f5b301;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px -12px rgba(245,179,1,.55)}
+.post.pb .ph-hd{padding-top:8px}
+.pbbanner{background:linear-gradient(90deg,#f5b301,#ffcf4a);color:#1d1400;font-weight:800;font-size:15px;padding:8px 16px;display:flex;align-items:center;gap:6px}
+.pbbanner.sm{display:inline-flex;border-radius:99px;padding:4px 10px;font-size:13px;width:max-content}
+.tags{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px;margin-top:4px}
+.tags .i{width:16px;height:16px;color:var(--mute)}
+.tags .unconf{opacity:.6}
+.tagask{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:color-mix(in srgb,var(--or) 12%,var(--card2));border-radius:12px;padding:8px 10px;margin-top:8px;font-weight:600;font-size:14px}
+.tagask span{flex:1 1 100%}
+.goal.hit{border-color:var(--gr)}
+.gnum{display:flex;align-items:baseline;gap:6px;margin:10px 0 6px}
+.gnum b{font:800 44px/1 var(--cond)}
+.pbar.big{height:14px}
+.goal.hit .pbar i{background:var(--gr)}
+.contrib{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;font:800 15px/1 var(--cond)}
+.contrib span{display:flex;align-items:center;gap:4px}
+.att{margin-top:10px;font-size:14px}
+.att .i{width:15px;height:15px;color:var(--grText)}
+.noshow{color:var(--redText)}
+.poll h3{margin:4px 0 10px}
+.opts2{display:grid;gap:8px;margin-bottom:8px}
+.popt{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:0 14px;border-radius:12px;border:1.5px solid var(--line);background:var(--card2);color:var(--ink);font-weight:600;text-align:left}
+.popt i{position:absolute;inset:0 auto 0 0;background:color-mix(in srgb,var(--or) 22%,transparent);transition:width .3s}
+.popt span,.popt b{position:relative}
+.popt.on{border-color:var(--or)}
+.popt.win{border-color:var(--gr)}
+.popt:disabled{cursor:default}
+.mrow{display:flex;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:14px}
+.mrow .i{width:12px;height:12px;color:var(--fire)}
+.pstats{grid-template-columns:repeat(3,1fr)}
+
+/* streak story viewer */
+.storyv{position:fixed;inset:0;z-index:75;background:#000;color:#fff}
+.storyv img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.sbars{position:absolute;top:calc(8px + var(--safeT));left:8px;right:8px;display:flex;gap:4px;z-index:3}
+.sbars i{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.35);overflow:hidden;position:relative}
+.sbars i.done{background:#fff}
+.sbars i.now::after{content:"";position:absolute;inset:0;background:#fff;transform-origin:left;animation:sfill 4.5s linear forwards}
+@keyframes sfill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.shead{position:absolute;top:calc(18px + var(--safeT));left:8px;right:8px;display:flex;justify-content:space-between;align-items:center;z-index:3}
+.shead .who{color:#fff;text-shadow:0 1px 4px #000}
+.shead .who span{display:flex;flex-direction:column;line-height:1.2}
+.shead small{display:flex;align-items:center;gap:3px;font-size:13px;opacity:.9}
+.shead small .i{width:13px;height:13px;color:var(--fire)}
+.sfoot{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:40px 16px calc(24px + var(--safeB));background:linear-gradient(transparent,rgba(0,0,0,.75));display:flex;flex-direction:column;gap:4px}
+.snav{position:absolute;top:80px;bottom:120px;width:40%;background:none;border:0;z-index:2}
+.snav.l{left:0}.snav.r{right:0}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>

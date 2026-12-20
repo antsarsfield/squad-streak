@@ -50,4 +50,29 @@ export function daysIn(dayMap, from, to) {
   return Object.keys(dayMap || {}).filter((d) => dayMap[d] > 0 && d >= from && d <= to).length;
 }
 
+// Every streak someone has had, oldest first: { from, to, len }. The last one is the current streak
+// if it is still alive. Rest days inside a streak count; a streak ends on its last covered day.
+export function runs(workoutDays, holidays, today, restDays = 2) {
+  const { workouts, holidays: hol } = coveredDays(workoutDays, holidays);
+  const covered = (s) => workouts.has(s) || hol.has(s);
+  const all = [...workouts, ...hol].sort();
+  if (!all.length) return [];
+  const out = []; let cur = null, wk = null, rest = 0;
+  const t = toN(today);
+  for (let n = toN(all[0]); n <= t; n++) {
+    if (weekOf(n) !== wk) { wk = weekOf(n); rest = 0; }
+    const s = toS(n);
+    if (covered(s)) { if (!cur) cur = { from: s, to: s, len: 0 }; cur.to = s; cur.len = n - toN(cur.from) + 1; }
+    else if (n === t) { /* today is still open */ }
+    else if (cur && rest < restDays) { rest++; }
+    else if (cur) { out.push(cur); cur = null; }
+  }
+  if (cur) {
+    const s = streak(workoutDays, holidays, today, restDays);
+    if (s.current > 0) { cur.live = true; cur.len = s.current; cur.to = s.todayDone ? today : toS(t - 1); }
+    out.push(cur);
+  }
+  return out;
+}
+
 export const _test = { toN, toS, weekOf };

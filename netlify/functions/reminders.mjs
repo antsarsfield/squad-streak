@@ -7,7 +7,7 @@
 import { pushStore, pushUser } from "../lib/push.mjs";
 import { getCfg, localDate, items, activeMembers, update, allDayIndexes, PREFS } from "../lib/core.mjs";
 import { streak } from "../../public/streak.js";
-import { weeklyRecap, monthlyWinner, finishChallenges, runSeries } from "../lib/social.mjs";
+import { weeklyRecap, monthlyWinner, finishChallenges, runSeries, checkGoals, monthlyReview } from "../lib/social.mjs";
 
 const HOUR = 60 * 60e3;
 export const QUIET = { from: 22, to: 8 };
@@ -133,7 +133,7 @@ export async function runSocialJobs(now = Date.now()) {
   const cfg = await getCfg();
   const hour = localStamp(cfg.tz, now).hour;
   await runSeries(later);
-  if (hour >= 9) { await finishChallenges(later); await monthlyWinner(now, later); }
+  if (hour >= 9) { await finishChallenges(later); await monthlyWinner(now, later); await monthlyReview(now, later); await checkGoals(later); }
   await weeklyRecap(now, later);
   await Promise.allSettled(jobs);
 }

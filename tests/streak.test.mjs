@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { streak, _test } from "../public/streak.js";
+import { streak, runs, _test } from "../public/streak.js";
 
 const days = (...ds) => Object.fromEntries(ds.map((d) => [d, 1]));
 // 2026-12-14 is a Monday
@@ -44,4 +44,11 @@ test("rest days before the first workout are not counted", () => {
 test("old streak then gap shows zero current but keeps best", () => {
   const r = streak(days("2026-11-01", "2026-11-02", "2026-11-03"), [], "2026-12-20", 1);
   assert.equal(r.current, 0); assert.equal(r.best, 4);
+});
+
+test("runs lists past streaks and marks the live one", () => {
+  const r = runs(days("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-10", "2026-12-11", "2026-12-12"), [], "2026-12-13", 0);
+  assert.equal(r.length, 2);
+  assert.deepEqual([r[0].from, r[0].to, r[0].len, !!r[0].live], ["2026-12-01", "2026-12-03", 3, false]);
+  assert.deepEqual([r[1].from, r[1].len, r[1].live], ["2026-12-10", 3, true]);
 });

@@ -24,6 +24,14 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 - **Stats:** tap anyone to see their streak, total workouts, this month, best month, favourite workout, a 6-month calendar and their badges.
 - **Invite links:** the admin creates a link (valid 7 days) and friends set up their own login.
 - **Weekly plans:** turn on "Repeat every week" when suggesting a session and next week's is created automatically once this week's has passed (with the usual reminders). Stop repeating any time.
+- **Streak stories:** tap someone's ring to flick through every photo from their current streak. When the streak ends, its story disappears for everyone else but stays on the owner's profile under "Your streak stories".
+- **Personal bests:** tap "New PB" when posting and say what it was. PB posts get a gold border and banner in the feed, and PBs are listed on your profile.
+- **Training partners:** tag the friends you trained with. Once they confirm, the post counts for their streak too.
+- **Who turned up:** after a planned session the organiser ticks who came. "Turned up" and "said they'd come" show on the plan, and sessions attended show on profiles.
+- **Streak save:** once a month, ask the squad to save one missed day from the last 3 days. Majority vote within 48 hours, like time off.
+- **Squad goals:** one shared target, e.g. 60 workouts in December, with a progress bar and everyone's contribution. A card posts when it's smashed (or missed).
+- **Month in review:** on the 1st, a card with everyone's training days, streaks, reactions, sessions, PBs and the photo of the month.
+- **Polls:** quick questions in Plans ("which night for 5-a-side?"), open for 48 hours. Turn the winner into a plan in one tap.
 - **Admin:** add members, reset passwords, disable, delete or make admin, and set approvals per post, rest days a week and the longest time off.
 
 ## Deploy on Netlify (about 10 minutes)

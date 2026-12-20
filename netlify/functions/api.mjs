@@ -13,8 +13,9 @@ import {
   update, allUsers, activeMembers, pubMember, decide, setDayCount, allDayIndexes, rid, wKey, WID, ID, notify,
   decideTimeOff, votingClosed, majority, localMinutes, index, PREFS,
 } from "../lib/core.mjs";
-import { allBadges, checkMilestones, groupStreakInfo, createEvent, listItems } from "../lib/social.mjs";
+import { allBadges, checkMilestones, groupStreakInfo, createEvent, listItems, syncCredit, checkGoals } from "../lib/social.mjs";
 import { REACTIONS } from "../../public/badges.js";
+import { runs } from "../../public/streak.js";
 
 const MAXAGE = 60 * 60 * 24 * 30; // 30 days
 const UNAME = /^[a-z0-9_.-]{3,32}$/;
@@ -127,6 +128,8 @@ async function castVote(kind, key, u, b, cfg, ctx) {
     if (before === "approved") await setDayCount(item.user, item.date, -1);
   }
   if (before !== after && after === "approved") ctx.later(checkMilestones(item.user, ctx.later));
+  if (kind === "w" && before !== after) await syncCredit(key, ctx.later);
+  if (before !== after) ctx.later(checkGoals(ctx.later));
   if (before !== after && after !== "pending") {
     const label = kind === "w" ? `${item.activity} post` : `time off (${item.from} to ${item.to})`;
     ctx.later(notify([owner], {
@@ -243,9 +246,9 @@ async function route(req, ctx) {
   /* ----- everything the app needs on load ----- */
   if (parts[0] === "state" && m === "GET") {
     await closeExpiredTimeOff();
-    const [members, workouts, holidays, events, days, pushRec, badges, cards, challenges, series] = await Promise.all([
+    const [members, workouts, holidays, events, days, pushRec, badges, cards, challenges, series, goals, polls] = await Promise.all([
       activeMembers(), workoutsFor(monthsBack(today, 2)), listJSON("h/"), listJSON("e/"), allDayIndexes(),
-      pushStore().get(u.username, { type: "json" }), allBadges(), listItems("m/"), listItems("c/"), listItems("s/"),
+      pushStore().get(u.username, { type: "json" }), allBadges(), listItems("m/"), listItems("c/"), listItems("s/"), listItems("g/"), listItems("p/"),
     ]);
     const group = await groupStreakInfo(members.map((x) => x.username), days, holidays, today, cfg.restDays);
     const cutoff = addDays(today, -14);
@@ -258,6 +261,8 @@ async function route(req, ctx) {
       cards: cards.filter((c) => c.created > Date.now() - 60 * 864e5).sort((a, b) => b.created - a.created),
       challenges: challenges.filter((c) => !c.done || c.to >= addDays(today, -21)).sort((a, b) => (a.to < b.to ? -1 : 1)),
       series: series.filter((x) => x.active),
+      goals: goals.filter((g) => !g.done || g.to >= addDays(today, -14)).sort((a, b) => (a.to < b.to ? -1 : 1)),
+      polls: polls.filter((p) => p.created > Date.now() - 14 * 864e5).sort((a, b) => b.created - a.created),
       push: { subs: (pushRec && pushRec.subs || []).length, prefs: { ...PREFS, ...((pushRec && pushRec.prefs) || {}) } },
     });
   }
@@ -304,24 +309,39 @@ async function route(req, ctx) {
     const { buf, type } = parsePhoto(b.photo);
     const mins = Math.max(0, Math.min(600, Math.round(+b.minutes || 0)));
     const members = await activeMembers();
+    const tagged = [...new Set((Array.isArray(b.tags) ? b.tags : []).map(String))].filter((t) => t !== u.username && members.some((x) => x.username === t)).slice(0, 10);
     const photo = rid();
     await photos().set(photo, buf, { metadata: { type, user: u.username } });
     const w = {
       id: `${date}_${rid()}`, user: u.username, activity, date, minutes: mins || null, note: str(b.note, 280),
       takenAt: Number.isFinite(+b.takenAt) ? Math.min(+b.takenAt, Date.now()) : Date.now(),
       photo, created: Date.now(), votes: {}, status: "pending",
+      tags: Object.fromEntries(tagged.map((t) => [t, "pending"])), credited: [], pb: str(b.pb, 60),
     };
     w.status = decide(w, members.filter((x) => x.username !== u.username).length, cfg);
     await items().setJSON(wKey(w.id), w);
-    if (w.status === "approved") { await setDayCount(u.username, date, +1); ctx.later(checkMilestones(u.username, ctx.later)); }
-    else ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
-      title: `${u.name || u.username} logged ${activity}`, body: "Check the photo and approve it 👀", url: "/#feed", tag: "w-" + w.id,
+    if (w.status === "approved") { await setDayCount(u.username, date, +1); ctx.later(checkMilestones(u.username, ctx.later)); ctx.later(checkGoals(ctx.later)); }
+    else ctx.later(notify(members.filter((x) => x.username !== u.username && !tagged.includes(x.username)).map((x) => x.username), {
+      title: w.pb ? `🏆 ${u.name || u.username} set a new PB: ${w.pb}` : `${u.name || u.username} logged ${activity}`, body: "Check the photo and approve it 👀", url: "/#feed", tag: "w-" + w.id,
     }));
+    if (tagged.length) ctx.later(notify(tagged, { title: `${u.name || u.username} tagged you in ${activity}`, body: "Did you train together? Confirm it and it counts for your streak too.", url: "/#feed", tag: "t-" + w.id, renotify: true }));
     return json({ workout: w });
   }
   if (parts[0] === "workouts" && WID.test(parts[1] || "")) {
     const key = wKey(parts[1]);
     if (parts[2] === "vote" && m === "POST") return json({ workout: await castVote("w", key, u, await readBody(req), cfg, ctx) });
+    if (parts[2] === "tag" && m === "POST") {
+      const b = await readBody(req);
+      let owner = null, act = null;
+      await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        if (!cur.tags || !(u.username in cur.tags)) throw Object.assign(new Error("You're not tagged in this"), { status: 400 });
+        cur.tags[u.username] = b.yes ? "yes" : "no"; owner = cur.user; act = cur.activity; return cur;
+      });
+      await syncCredit(key, ctx.later);
+      if (b.yes) ctx.later(notify([owner], { title: `${u.name || u.username} confirmed they trained with you`, body: act, url: "/#feed", tag: "tc-" + parts[1] }));
+      return json({ workout: await items().get(key, { type: "json" }) });
+    }
     if (m === "DELETE" && !parts[2]) {
       const w = await items().get(key, { type: "json" });
       if (!w) return fail(404, "Not found");
@@ -329,6 +349,7 @@ async function route(req, ctx) {
       await items().delete(key);
       await photos().delete(w.photo).catch(() => {});
       if (w.status === "approved") await setDayCount(w.user, w.date, -1);
+      for (const t of w.credited || []) await setDayCount(t, w.date, -1);
       return json({ ok: true });
     }
   }
@@ -337,8 +358,27 @@ async function route(req, ctx) {
   if (parts[0] === "holidays" && m === "POST" && parts.length === 1) {
     const b = await readBody(req);
     const from = String(b.from || ""), to = String(b.to || "");
-    const kind = ["holiday", "ill", "injury"].includes(b.kind) ? b.kind : "holiday";
+    const kind = ["holiday", "ill", "injury", "save"].includes(b.kind) ? b.kind : "holiday";
     if (!validDate(from) || !validDate(to)) return fail(400, "Pick the dates");
+    if (kind === "save") {
+      // streak save: one missed day in the last 3 days, once a calendar month, voted on like time off
+      if (from !== to) return fail(400, "A streak save covers one day");
+      const back = daysBetween(from, today);
+      if (back < 1 || back > 3) return fail(400, "You can save a day from the last 3 days");
+      const all = await listJSON("h/");
+      if (all.some((h) => h.user === u.username && h.kind === "save" && h.status !== "denied" && (h.created && new Date(h.created).toISOString().slice(0, 7) === today.slice(0, 7)))) return fail(400, "You've already used your streak save this month");
+      const dayIdx = await index().get("days/" + u.username, { type: "json" });
+      if (dayIdx && dayIdx.d && dayIdx.d[from] > 0) return fail(400, "You trained that day, so it doesn't need saving");
+      if (all.some((h) => h.user === u.username && h.status === "approved" && h.from <= from && h.to >= from)) return fail(400, "That day is already covered by time off");
+      const members = await activeMembers();
+      const h = { id: rid(), user: u.username, kind, from, to, reason: str(b.reason, 200), created: Date.now(), votes: {}, status: "pending" };
+      h.status = decideTimeOff(h, members.filter((x) => x.username !== u.username).length);
+      await items().setJSON("h/" + h.id, h);
+      if (h.status === "pending") ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
+        title: `${u.name || u.username} asked for a streak save`, body: `For ${from}${h.reason ? ": " + h.reason : ""}. Vote within 48 hours.`, url: "/#feed", tag: "h-" + h.id,
+      }));
+      return json({ holiday: h });
+    }
     if (to < from) return fail(400, "The end date is before the start date");
     if (daysBetween(today, from) < -7) return fail(400, "A holiday can start at most 7 days ago");
     if (daysBetween(today, from) > 365) return fail(400, "That's more than a year away");
@@ -462,6 +502,81 @@ async function route(req, ctx) {
     return json({ ok: true });
   }
 
+  /* ----- group goals ----- */
+  if (parts[0] === "goals" && m === "POST" && !parts[1]) {
+    const b = await readBody(req);
+    const target = Math.round(+b.target || 0), from = String(b.from || ""), to = String(b.to || "");
+    if (target < 1 || target > 5000) return fail(400, "Pick a target number of workouts");
+    if (!validDate(from) || !validDate(to) || to < from) return fail(400, "Pick a start and end date");
+    if (to < today) return fail(400, "The end date has already passed");
+    if (daysBetween(from, to) > 92) return fail(400, "Goals can last up to 3 months");
+    const g = { id: rid(), by: u.username, title: str(b.title, 60), target, from, to, created: Date.now(), done: false };
+    await items().setJSON("g/" + g.id, g);
+    const members = await activeMembers();
+    ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), { title: `New squad goal: ${target} workouts`, body: `Between ${from} and ${to}. Everyone's workouts count.`, url: "/#streaks", tag: "g-" + g.id }));
+    return json({ goal: g });
+  }
+  if (parts[0] === "goals" && ID.test(parts[1] || "") && m === "DELETE") {
+    const g = await items().get("g/" + parts[1], { type: "json" });
+    if (!g) return fail(404, "Not found");
+    if (g.by !== u.username && !isAdmin) return fail(403, "Only the person who set it (or an admin) can remove it");
+    await items().delete("g/" + g.id); return json({ ok: true });
+  }
+
+  /* ----- polls ----- */
+  if (parts[0] === "polls" && m === "POST" && !parts[1]) {
+    const b = await readBody(req);
+    const q = str(b.question, 120), opts = (Array.isArray(b.options) ? b.options : []).map((o) => str(o, 60)).filter(Boolean).slice(0, 6);
+    if (!q) return fail(400, "Write a question");
+    if (opts.length < 2) return fail(400, "Add at least 2 options");
+    const p = { id: rid(), by: u.username, question: q, options: opts, votes: {}, created: Date.now(), closes: Date.now() + 48 * 3600e3, closed: false };
+    await items().setJSON("p/" + p.id, p);
+    const members = await activeMembers();
+    ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), { title: `${u.name || u.username} asked: ${q}`, body: opts.join(" · "), url: "/#plans", tag: "p-" + p.id }));
+    return json({ poll: p });
+  }
+  if (parts[0] === "polls" && ID.test(parts[1] || "")) {
+    const key = "p/" + parts[1];
+    if (parts[2] === "vote" && m === "POST") {
+      const b = await readBody(req);
+      const p = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        if (cur.closed || Date.now() > cur.closes) throw Object.assign(new Error("This poll has closed"), { status: 400 });
+        if (b.i === null) delete cur.votes[u.username];
+        else { const i = +b.i; if (!Number.isInteger(i) || i < 0 || i >= cur.options.length) throw Object.assign(new Error("Pick an option"), { status: 400 }); cur.votes[u.username] = i; }
+        return cur;
+      });
+      return json({ poll: p });
+    }
+    if ((parts[2] === "close" && m === "POST") || (m === "DELETE" && !parts[2])) {
+      const p = await items().get(key, { type: "json" });
+      if (!p) return fail(404, "Not found");
+      if (p.by !== u.username && !isAdmin) return fail(403, "Only the person who asked can do that");
+      if (m === "DELETE") await items().delete(key);
+      else await update(items(), key, (cur) => (cur ? { ...cur, closed: true } : undefined));
+      return json({ ok: true });
+    }
+  }
+
+  /* ----- streak story: the photos from someone's current streak ----- */
+  // Anyone can see a live streak's story; once a streak ends only its owner can open it.
+  if (parts[0] === "story" && m === "GET" && parts[1]) {
+    const t = await getUser(parts[1]);
+    if (!t) return fail(404, "Not found");
+    const [dayIdx, hols] = await Promise.all([index().get("days/" + t.username, { type: "json" }), listJSON("h/")]);
+    const all = runs((dayIdx && dayIdx.d) || {}, hols.filter((h) => h.user === t.username), today, cfg.restDays);
+    const own = t.username === u.username;
+    const want = url.searchParams.get("from");
+    const run = want ? all.find((r) => r.from === want) : all.find((r) => r.live);
+    if (!run) return json({ run: null, posts: [], runs: own ? all.slice().reverse() : [] });
+    if (!run.live && !own) return fail(403, "This streak has ended, so its story is private now");
+    const months = []; for (let d = run.from.slice(0, 7); d <= run.to.slice(0, 7); d = addDays(d + "-28", 4).slice(0, 7)) months.push(d);
+    const posts = (await workoutsFor(months)).filter((w) => w.status === "approved" && w.date >= run.from && w.date <= run.to
+      && (w.user === t.username || (w.credited || []).includes(t.username))).sort((a, b) => a.created - b.created)
+      .map((w) => ({ id: w.id, user: w.user, photo: w.photo, activity: w.activity, date: w.date, note: w.note, pb: w.pb, takenAt: w.takenAt }));
+    return json({ run, posts, runs: own ? all.filter((r) => r.len >= 2).slice().reverse() : [] });
+  }
+
   /* ----- someone's stats ----- */
   if (parts[0] === "profile" && m === "GET" && parts[1]) {
     const t = await getUser(parts[1]);
@@ -469,7 +584,9 @@ async function route(req, ctx) {
     const all = (await listJSON("w/")).filter((w) => w.user === t.username && w.status === "approved");
     const types = {};
     for (const w of all) if (w.activity && w.activity !== "Workout") types[w.activity] = (types[w.activity] || 0) + 1;
-    return json({ posts: all.length, types });
+    const pbs = all.filter((w) => w.pb).sort((a, b) => b.created - a.created).map((w) => ({ id: w.id, pb: w.pb, date: w.date, activity: w.activity }));
+    const sessions = (await listJSON("e/")).filter((e) => (e.attended || []).includes(t.username)).length;
+    return json({ posts: all.length, types, pbs, sessions });
   }
 
   if (parts[0] === "events" && ID.test(parts[1] || "")) {
@@ -495,6 +612,18 @@ async function route(req, ctx) {
         title: r === "alt" ? `${u.name || u.username} suggested another time` : `${u.name || u.username} can't make it`,
         body: r === "alt" ? `${e.activity}: how about ${b.date}${b.time ? " at " + b.time : ""}?` : `${e.activity} on ${e.date}`, url: "/#plans", tag: "er-" + e.id,
       }));
+      return json({ event: e });
+    }
+    if (parts[2] === "attendance" && m === "POST") {
+      const b = await readBody(req);
+      const members = await activeMembers();
+      const list = [...new Set((Array.isArray(b.users) ? b.users : []).map(String))].filter((x) => members.some((mm) => mm.username === x));
+      const e = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        if (cur.by !== u.username && !isAdmin) throw Object.assign(new Error("Only the organiser can mark who turned up"), { status: 403 });
+        if (cur.date > today) throw Object.assign(new Error("You can mark this once the day comes"), { status: 400 });
+        cur.attended = list; cur.attendedAt = Date.now(); return cur;
+      });
       return json({ event: e });
     }
     if (parts[2] === "move" && m === "POST") {
