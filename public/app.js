@@ -109,23 +109,25 @@ function render() {
     ${tb("plans", "Plans", "calendar-days", plans)}${tb("me", "Me", "user-round", 0, ["timeoff", "admin"])}
   </div></nav>`;
   bind();
+  if (liveSheet) liveSheet();
 }
-function bind() {
-  const on = (sel, fn) => app.querySelectorAll(sel).forEach((b) => b.onclick = () => fn(b));
+let liveSheet = null; // a sheet that redraws itself after each refresh (a profile)
+function bind(root = app, self = null) {
+  const on = (sel, fn) => root.querySelectorAll(sel).forEach((b) => b.onclick = () => fn(b));
   on("[data-go]", (b) => go(b.dataset.go));
   on("[data-cam]", () => openCamera());
   on("[data-photo]", (b) => viewPhoto(b.dataset.photo));
   on("[data-vote]", vote);
   on("[data-del]", del);
   on("[data-ev]", evAction);
-  on("[data-who]", (b) => openFriend(b.dataset.who));
+  on("[data-who]", (b) => { if (b.dataset.who !== self) openFriend(b.dataset.who); });
   on("[data-story]", (b) => openStory(b.dataset.story));
   on("[data-tagok]", (b) => { const [id, y] = b.dataset.tagok.split("|"); act(b, () => api(`workouts/${id}/tag`, { body: { yes: y === "1" } }), y === "1" ? "Counted for your streak too 🔥" : "Removed"); });
   on("[data-att]", (b) => openAttendance(b.dataset.att));
   on("[data-pollv]", (b) => { const [id, i] = b.dataset.pollv.split("|"); const p = S.polls.find((x) => x.id === id); act(null, () => api(`polls/${id}/vote`, { body: { i: p && p.votes[S.me.username] === +i ? null : +i } })); });
   on("[data-react]", react);
   on("[data-who-reacted]", (b) => openReactions(...b.dataset.whoReacted.split("|")));
-  app.querySelectorAll("[data-react]").forEach((b) => {
+  root.querySelectorAll("[data-react]").forEach((b) => {
     let t = null;
     const startHold = () => { t = setTimeout(() => { b.dataset.held = "1"; openReactions(...b.dataset.react.split("|")); }, 450); };
     const stopHold = () => clearTimeout(t);
@@ -135,7 +137,7 @@ function bind() {
   on("[data-comments]", (b) => openComments(...b.dataset.comments.split("|")));
   on("[data-nudge]", (b) => act(b, () => api("nudge/" + b.dataset.nudge, { body: {} }), "Nudge sent 👊"));
   on("[data-x]", (b) => EXTRA[b.dataset.x](b));
-  app.querySelectorAll("select[data-x]").forEach((s) => { s.onclick = null; EXTRA[s.dataset.x](s); });
+  root.querySelectorAll("select[data-x]").forEach((s) => { s.onclick = null; EXTRA[s.dataset.x](s); });
 }
 
 /* ---------- feed ---------- */
@@ -573,12 +575,31 @@ function openFriend(u) {
     ${!me && s.atRisk ? `<p class="riskline">Their streak ends at midnight</p>` : ""}
     ${!me ? `<button class="btn ${s.atRisk ? "pri" : ""} full" id="nudge">👊 Nudge ${esc(m.name)}</button>` : ""}
   </div>
+  <div id="fwait"></div>
   <div class="pstats"><div><b>${total}</b><small>Workouts</small></div><div><b>${month}</b><small>This month</small></div><div><b>${bestM ? bestM[1] : 0}</b><small>${bestM ? "Best: " + new Date(bestM[0] + "-15").toLocaleDateString("en-GB", bestM[0].slice(0, 4) === S.today.slice(0, 4) ? { month: "short" } : { month: "short", year: "numeric" }) : "Best month"}</small></div><div><b id="fav">…</b><small>Favourite</small></div><div><b id="ses">…</b><small>Sessions</small></div><div><b id="pbn">…</b><small>PBs</small></div></div>
   <div id="pblist"></div>
   ${me ? `<h3 class="lbl">Your streak stories</h3><div id="runs"><p class="mute small">Loading…</p></div>` : ""}
+  <h3 class="lbl">Posts</h3><div id="fgrid"></div>
   <h3 class="lbl">Last 6 months</h3>${heatmap(u)}
   <h3 class="lbl">Badges</h3>
   <div class="badges">${Object.entries(BADGES).map(([k, b]) => `<div class="bdg ${earned[k] ? "on" : ""}" title="${esc(b.d)}"><span>${b.e}</span><small>${esc(b.t)}${earned[k] && earned[k].n > 1 ? ` ×${earned[k].n}` : ""}</small></div>`).join("")}</div>`, (el, close) => {
+    // Posts and time off by this person, and which ones still need votes. Redrawn after every vote.
+    const paint = () => {
+      if (!el.isConnected) { if (liveSheet === paint) liveSheet = null; return; }
+      const posts = allWorkouts().filter((w) => w.user === u).sort((a, b) => b.created - a.created);
+      const offs = S.holidays.filter((h) => h.user === u && h.status === "pending" && Date.now() - h.created < 48 * 3600e3);
+      const waiting = [...posts.filter((w) => w.status === "pending"), ...offs];
+      const mineToDo = waiting.filter((x) => !(x.votes || {})[S.me.username]).length;
+      $("#fwait", el).innerHTML = !waiting.length ? "" : `<h3 class="lbl">${me ? "Waiting for votes" : mineToDo ? `Needs your vote · ${mineToDo}` : "Waiting for votes"}</h3>
+        <div class="stack fwait" style="margin-top:0">${waiting.map((x) => x.photo ? post(x) : timeOffCard(x)).join("")}</div>`;
+      $("#fgrid", el).innerHTML = posts.length ? `<div class="pgrid">${posts.map((w) => `<button class="pg ${w.status}" data-pg="${w.id}" aria-label="${esc(w.activity || "Workout")}, ${dayLabel(w.date)}, ${w.status === "pending" ? "waiting for votes" : w.status === "denied" ? "not approved" : "approved"}">
+          <img src="/api/photo/${esc(w.photo)}" alt="" loading="lazy">${w.status === "pending" ? `<span class="pgs">${ic("clock")}Vote</span>` : w.status === "denied" ? `<span class="pgs no">${ic("x")}</span>` : ""}${w.pb ? `<span class="pgpb">🏆</span>` : ""}</button>`).join("")}</div>
+        <p class="mute small" style="margin-top:6px">Posts from the last 2 months. Tap one to open it.</p>` : `<p class="mute small">No posts in the last 2 months.</p>`;
+      bind($("#fwait", el), u);
+      el.querySelectorAll("[data-pg]").forEach((b) => b.onclick = () => openPost(b.dataset.pg));
+    };
+    paint(); liveSheet = paint;
+    if (!me && el.querySelector(".fwait")) setTimeout(() => el.querySelector("#fwait").scrollIntoView({ behavior: "smooth", block: "start" }), 350);
     const n = $("#nudge", el); if (n) n.onclick = async () => { n.disabled = true; try { await api("nudge/" + u, { body: {} }); toast("Nudge sent 👊"); close(); } catch (e) { toast(e.message); n.disabled = false; } };
     api("profile/" + encodeURIComponent(u)).then((p) => {
       const f = Object.entries(p.types).sort((a, b) => b[1] - a[1])[0]; $("#fav", el).textContent = f ? f[0] : "–";
@@ -652,6 +673,19 @@ const EXTRA = {
 const b64 = (s) => { const p = "=".repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(r, (c) => c.charCodeAt(0)); };
 
 /* ---------- sheets ---------- */
+function openPost(id) {
+  const prevLive = liveSheet;
+  sheet(`<div id="onepost"></div>`, (el) => {
+    const paint = () => {
+      if (!el.isConnected) { if (liveSheet === paint) liveSheet = prevLive; if (liveSheet) liveSheet(); return; }
+      const w = allWorkouts().find((x) => x.id === id);
+      $("#onepost", el).innerHTML = w ? post(w) : `<p class="mute">This post was deleted.</p>`;
+      bind($("#onepost", el), w && w.user);
+      if (prevLive) prevLive();
+    };
+    paint(); liveSheet = paint;
+  });
+}
 function sheet(html, setup) {
   const scrim = document.createElement("div"); scrim.className = "scrim";
   const el = document.createElement("div"); el.className = "sheet"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true");

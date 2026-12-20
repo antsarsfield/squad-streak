@@ -404,6 +404,19 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 .snav{position:absolute;top:80px;bottom:120px;width:40%;background:none;border:0;z-index:2}
 .snav.l{left:0}.snav.r{right:0}
 
+
+/* profile posts */
+.pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;border-radius:12px;overflow:hidden}
+.pg{position:relative;aspect-ratio:1;border:0;padding:0;background:var(--card2);overflow:hidden}
+.pg img{width:100%;height:100%;object-fit:cover;display:block}
+.pg.denied img{opacity:.45}
+.pg.pending{outline:3px solid var(--or);outline-offset:-3px}
+.pgs{position:absolute;left:5px;bottom:5px;display:flex;align-items:center;gap:3px;background:var(--or);color:var(--onOr);font:700 11px/1 var(--sans,inherit);padding:4px 6px;border-radius:99px}
+.pgs .i{width:12px;height:12px}
+.pgs.no{background:var(--red);padding:4px}
+.pgpb{position:absolute;right:5px;top:5px;font-size:15px}
+.fwait .post{margin:0 -16px}
+#onepost .post{margin:0 -16px}
 /* leaderboard podium */
 .podium{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:8px;margin-top:4px}
 .pod{display:flex;flex-direction:column;align-items:center;gap:4px;background:none;border:0;padding:0;color:var(--ink);position:relative;min-width:0}
