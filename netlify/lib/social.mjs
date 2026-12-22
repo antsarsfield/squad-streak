@@ -2,18 +2,10 @@
 // challenges and recurring plans. Used by the API and the scheduled reminders function.
 import { BADGES } from "../../public/badges.js";
 import { streak, groupStreak, daysIn } from "../../public/streak.js";
-import { items, index, settings, getCfg, localDate, activeMembers, allDayIndexes, update, rid, notify, addDays, setDayCount } from "./core.mjs";
+import { items, index, settings, getCfg, localDate, activeMembers, allDayIndexes, update, rid, notify, addDays, setDayCount, listItems, listAll } from "./core.mjs";
 
-export async function listItems(prefix) {
-  const st = items(); const { blobs } = await st.list({ prefix });
-  return (await Promise.all(blobs.map((b) => st.get(b.key, { type: "json" })))).filter(Boolean);
-}
-export async function allBadges() {
-  const { blobs } = await index().list({ prefix: "badges/" });
-  const out = {};
-  await Promise.all(blobs.map(async (b) => { out[b.key.slice(7)] = (await index().get(b.key, { type: "json" })) || {}; }));
-  return out;
-}
+export { listItems };
+export const allBadges = async () => Object.fromEntries((await listAll(index(), "badges/")).map(({ key, value }) => [key.slice(7), value]));
 const weekStart = (s) => { const d = new Date(s + "T12:00:00Z"); return addDays(s, -((d.getUTCDay() + 6) % 7)); };
 
 // Gives a badge (once, or again for repeatable ones), posts a celebration card in the feed and tells the group.
@@ -31,7 +23,7 @@ export async function award(user, badge, text, later, extra = {}) {
   const card = { id: rid(), kind: "milestone", user, badge, text, created: Date.now(), reactions: {}, comments: [], ...extra };
   await items().setJSON("m/" + card.id, card);
   const members = (await activeMembers()).map((m) => m.username);
-  later(notify(members, { title: `${b.e} ${text}`, body: "Tap to give them some love.", url: "/#feed", tag: "m-" + card.id }));
+  later(notify(members, { title: `${b.e} ${text}`, body: "Tap to give them some love.", url: "/#post/m/" + card.id, tag: "m-" + card.id }));
   return true;
 }
 
@@ -62,8 +54,13 @@ const jobKey = () => settings();
 async function doOnce(name, value, fn) {
   let go = false;
   await update(jobKey(), "jobs", (cur) => { cur = cur || {}; if (cur[name] === value) return undefined; cur[name] = value; go = true; return cur; });
-  if (go) await fn();
-  return go;
+  if (!go) return false;
+  try { await fn(); } catch (e) {
+    // it failed part way: clear the mark so the next run tries again
+    await update(jobKey(), "jobs", (cur) => { if (!cur || cur[name] !== value) return undefined; delete cur[name]; return cur; });
+    throw e;
+  }
+  return true;
 }
 
 // Sunday from 20:00: a recap card for the week, and a notification.
@@ -134,6 +131,8 @@ export async function finishChallenges(later) {
 }
 
 /* ---------- plans, including weekly repeats ---------- */
+// Buttons on the notification itself, on phones that show them (Android).
+export const planActions = (id) => [{ title: "I'm in", path: `events/${id}/respond`, body: { r: "going" }, done: "You're in 💪" }, { title: "Can't go", path: `events/${id}/respond`, body: { r: "no" }, done: "Told them you can't make it" }];
 export async function createEvent({ by, byName, activity, date, time, place, note, series }, later) {
   const e = { id: rid(), by, activity, date, time: time || "", place: place || "", note: note || "", created: Date.now(), responses: { [by]: { r: "going", at: Date.now() } }, history: [], series: series || null };
   const members = await activeMembers();
@@ -142,7 +141,7 @@ export async function createEvent({ by, byName, activity, date, time, place, not
   await items().setJSON("e/" + e.id, e);
   later(notify(others, {
     title: `${byName || by} suggested ${activity}${series ? " (weekly)" : ""}. Are you in?`, body: `${date}${time ? " at " + time : ""}${place ? " · " + place : ""}. Tap to reply.`,
-    url: "/#plans", tag: "e-" + e.id, renotify: true, sticky: true,
+    url: "/#plans", tag: "e-" + e.id, renotify: true, sticky: true, actions: planActions(e.id),
   }));
   return e;
 }

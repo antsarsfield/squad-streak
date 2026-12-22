@@ -5,9 +5,9 @@
 // 2. Streak warnings (see runStreakAlerts below).
 // 3. Weekly plans, finished challenges, the Sunday 8pm recap and the monthly winner (runSocialJobs).
 import { pushStore, pushUser } from "../lib/push.mjs";
-import { getCfg, localDate, items, activeMembers, update, allDayIndexes, PREFS } from "../lib/core.mjs";
-import { streak } from "../../public/streak.js";
-import { weeklyRecap, monthlyWinner, finishChallenges, runSeries, checkGoals, monthlyReview } from "../lib/social.mjs";
+import { getCfg, localDate, items, activeMembers, update, allDayIndexes, listItems, decideTimeOff, PREFS } from "../lib/core.mjs";
+import { streak, withPending } from "../../public/streak.js";
+import { weeklyRecap, monthlyWinner, finishChallenges, runSeries, checkGoals, monthlyReview, planActions } from "../lib/social.mjs";
 
 const HOUR = 60 * 60e3;
 export const QUIET = { from: 22, to: 8 };
@@ -49,7 +49,7 @@ export async function runPlanChasers(now = Date.now(), send = pushUser) {
       sent += await send(u, {
         title: `Still need your answer: ${e.activity}`,
         body: `${names[e.by] || e.by} suggested ${e.activity} on ${when(e)}${e.place ? " · " + e.place : ""}. Tap to say if you're in.`,
-        url: "/#plans", tag: "e-" + e.id, renotify: true,
+        url: "/#plans", tag: "e-" + e.id, renotify: true, actions: planActions(e.id),
       });
     }
   }
@@ -61,8 +61,9 @@ export async function runPlanChasers(now = Date.now(), send = pushUser) {
 //                   friends get a heads-up at the same times so they can nudge you
 //  08:00            you used your last rest day of the week yesterday
 //  09:00            your time off ends today
+//  20:00            posts or time off are still waiting for your vote
 //  21:00            daily summary (off by default)
-const SLOTS = { warn6: 18, warn10: 22, lastRest: 8, timeOffEnd: 9, summary: 21 };
+const SLOTS = { votes: 20, warn6: 18, warn10: 22, lastRest: 8, timeOffEnd: 9, summary: 21 };
 const inSlot = (hour, h) => hour >= h && hour < h + 2;
 
 export async function runStreakAlerts(now = Date.now(), send = pushUser) {
@@ -71,9 +72,13 @@ export async function runStreakAlerts(now = Date.now(), send = pushUser) {
   const yesterday = new Date(Date.parse(today + "T12:00:00Z") - 864e5).toISOString().slice(0, 10);
   const members = await activeMembers();
   const names = Object.fromEntries(members.map((m) => [m.username, m.name || m.username]));
-  const [days, holidays, todays] = await Promise.all([
-    allDayIndexes(), listItems("h/"), listItems(`w/${today.slice(0, 7)}/${today}_`),
+  const months = [...new Set([today.slice(0, 7), yesterday.slice(0, 7)])];
+  const [counted, holidays, recent] = await Promise.all([
+    allDayIndexes(), listItems("h/"), Promise.all(months.map((x) => listItems(`w/${x}/`))).then((x) => x.flat()),
   ]);
+  const todays = recent.filter((w) => w.date === today);
+  // a post still waiting for votes holds the streak
+  const days = Object.fromEntries(members.map((m) => [m.username, withPending(counted[m.username], recent.filter((w) => w.user === m.username), today)]));
   const info = {};
   for (const m of members) {
     const u = m.username, hs = holidays.filter((h) => h.user === u);
@@ -114,6 +119,13 @@ export async function runStreakAlerts(now = Date.now(), send = pushUser) {
       await once(u, "lastRest", { title: "That was your last rest day this week", body: `Post every day until Sunday to keep your ${me.s.current}-day streak.`, url: "/#streaks", tag: "rest" });
     if (inSlot(hour, SLOTS.timeOffEnd) && p.timeOffEnd && me.offEnds)
       await once(u, "timeOffEnd", { title: "Your time off ends today", body: `From tomorrow your ${me.s.current}-day streak needs a post or a rest day again.`, url: "/#streaks", tag: "timeoff" });
+    if (inSlot(hour, SLOTS.votes) && p.votes) {
+      const voted = (x) => (x.votes || {})[u];
+      const ws = recent.filter((w) => w.status === "pending" && w.user !== u && names[w.user] && !voted(w));
+      const hs = holidays.filter((h) => h.status === "pending" && h.user !== u && names[h.user] && !voted(h) && decideTimeOff(h, members.length - 1, now) === "pending");
+      const n = ws.length + hs.length, who = [...new Set([...ws, ...hs].map((x) => names[x.user]))];
+      if (n) await once(u, "votes", { title: `${n} waiting for your vote`, body: `${who.slice(0, 3).join(", ")}${who.length > 3 ? " and others" : ""} need${who.length === 1 ? "s" : ""} a yes or no from you.`, url: "/#feed", tag: "votes" });
+    }
     if (inSlot(hour, SLOTS.summary) && p.summary) {
       const done = members.filter((m) => info[m.username].posted).length;
       await once(u, "summary", { title: `Today: ${done} of ${members.length} trained`, body: `Your streak: ${me.s.current} day${me.s.current === 1 ? "" : "s"}${me.posted ? ", done for today" : me.offToday ? ", on time off" : `, ${me.s.restLeft} rest day${me.s.restLeft === 1 ? "" : "s"} left this week`}.`, url: "/#streaks", tag: "summary" });
@@ -122,26 +134,30 @@ export async function runStreakAlerts(now = Date.now(), send = pushUser) {
   for (const [u, r] of Object.entries(recs)) if (r.dirty) { delete r.dirty; await update(pushStore(), u, (cur) => cur ? { ...cur, sent: r.sent } : undefined); }
   return sent;
 }
-async function listItems(prefix) {
-  const st = items(); const { blobs } = await st.list({ prefix });
-  return (await Promise.all(blobs.map((b) => st.get(b.key, { type: "json" })))).filter(Boolean);
-}
-
 // Weekly repeats, finished challenges, the Sunday recap and the monthly winner.
 export async function runSocialJobs(now = Date.now()) {
   const jobs = [], later = (p) => jobs.push(p);
   const cfg = await getCfg();
   const hour = localStamp(cfg.tz, now).hour;
-  await runSeries(later);
-  if (hour >= 9) { await finishChallenges(later); await monthlyWinner(now, later); await monthlyReview(now, later); await checkGoals(later); }
-  await weeklyRecap(now, later);
+  // each job runs on its own, so one failing never stops the others
+  await safely("weekly plans", () => runSeries(later));
+  if (hour >= 9) {
+    await safely("challenges", () => finishChallenges(later));
+    await safely("monthly winner", () => monthlyWinner(now, later));
+    await safely("month in review", () => monthlyReview(now, later));
+    await safely("goals", () => checkGoals(later));
+  }
+  await safely("weekly recap", () => weeklyRecap(now, later));
   await Promise.allSettled(jobs);
 }
 
+async function safely(name, fn) { try { return await fn(); } catch (e) { console.error(name + " failed", e); return 0; } }
+
 export default async () => {
-  await runSocialJobs();
-  const a = await runPlanChasers();
-  const b = await runStreakAlerts();
+  // streak warnings first: they matter most and are the most time-sensitive
+  const b = await safely("streak alerts", () => runStreakAlerts());
+  const a = await safely("plan chasers", () => runPlanChasers());
+  await safely("social jobs", () => runSocialJobs());
   console.log("plan chasers sent:", a, "streak alerts sent:", b);
 };
 

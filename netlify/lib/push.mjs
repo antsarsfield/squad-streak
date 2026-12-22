@@ -55,10 +55,12 @@ export function encrypt(sub, payload) {
   return Buffer.concat([header, asPub, body]);
 }
 
+// Only the browsers' own push services, so nobody can make the server call other addresses.
+const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|push\.apple\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 export function validSub(s) {
   try {
     const u = new URL(s.endpoint);
-    return u.protocol === "https:" && s.endpoint.length < 1000 &&
+    return u.protocol === "https:" && PUSH_HOSTS.test(u.hostname) && s.endpoint.length < 1000 &&
       Buffer.from(s.keys.p256dh, "base64url").length === 65 && Buffer.from(s.keys.auth, "base64url").length >= 16;
   } catch { return false; }
 }
@@ -66,7 +68,7 @@ export function validSub(s) {
 // Returns "ok", "gone" (remove the subscription) or "error".
 export async function sendPush(sub, msg, v) {
   v = v || (await getVapid());
-  const subject = "mailto:" + (process.env.PUSH_CONTACT || "sarsfielda@outlook.com");
+  const subject = process.env.PUSH_CONTACT ? "mailto:" + process.env.PUSH_CONTACT : (process.env.URL || "https://example.com");
   try {
     const r = await fetch(sub.endpoint, {
       method: "POST",
@@ -89,13 +91,11 @@ export async function pushUser(username, msg) {
   const rec = await pushStore().get(username, { type: "json" });
   if (!rec || !rec.subs || !rec.subs.length) return 0;
   const v = await getVapid();
-  let n = 0;
-  const keep = [];
-  for (const s of rec.subs) {
-    const r = await sendPush(s, msg, v);
-    if (r !== "gone") keep.push(s);
-    if (r === "ok") n++;
+  const res = await Promise.all(rec.subs.map((s) => sendPush(s, msg, v)));
+  const gone = rec.subs.filter((_, i) => res[i] === "gone").map((s) => s.endpoint);
+  if (gone.length) {
+    const cur = await pushStore().get(username, { type: "json" }); // re-read so settings changed meanwhile are kept
+    if (cur) await pushStore().setJSON(username, { ...cur, subs: (cur.subs || []).filter((s) => !gone.includes(s.endpoint)) });
   }
-  if (keep.length !== rec.subs.length) { rec.subs = keep; await pushStore().setJSON(username, rec); }
-  return n;
+  return res.filter((r) => r === "ok").length;
 }

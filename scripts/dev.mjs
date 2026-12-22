@@ -18,6 +18,8 @@ process.env.ADMIN_USERNAME ||= "anthony";
 process.env.ADMIN_PASSWORD ||= "devpass123";
 const api = (await import("../netlify/functions/api.mjs")).default;
 if (demo) await seedDemo();
+// the same security headers as on Netlify, so anything they'd block shows up here first
+const headers = Object.fromEntries([...fs.readFileSync("netlify.toml", "utf8").split("[[headers]]")[1].matchAll(/^\s+([A-Za-z-]+) = "(.*)"$/gm)].map((m) => [m[1], m[2]]).filter(([k]) => k !== "Strict-Transport-Security"));
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".webmanifest": "application/manifest+json", ".txt": "text/plain" };
 
 http.createServer(async (req, res) => {
@@ -31,7 +33,7 @@ http.createServer(async (req, res) => {
   if (!f.startsWith(root)) { res.writeHead(403); return res.end(); }
   if (fs.existsSync(f) && fs.statSync(f).isDirectory()) f = path.join(f, "index.html");
   if (!fs.existsSync(f)) { res.writeHead(404); return res.end("Not found"); }
-  res.writeHead(200, { "content-type": types[path.extname(f)] || "application/octet-stream" });
+  res.writeHead(200, { ...headers, "content-type": types[path.extname(f)] || "application/octet-stream" });
   fs.createReadStream(f).pipe(res);
 }).listen(port, () => console.log(`Squad Streak dev: http://localhost:${port}  (login ${process.env.ADMIN_USERNAME} / ${process.env.ADMIN_PASSWORD})`));
 

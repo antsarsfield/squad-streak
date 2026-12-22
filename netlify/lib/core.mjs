@@ -16,14 +16,15 @@ export const DEFAULT_CFG = {
   tz: "Europe/London",
 };
 // Notification settings, all on except the daily summary.
-export const PREFS = { warn6: true, warn10: true, lastRest: true, timeOffEnd: true, friends: true, summary: false };
+export const PREFS = { votes: true, warn6: true, warn10: true, lastRest: true, timeOffEnd: true, friends: true, summary: false };
 export async function getCfg() {
   return { ...DEFAULT_CFG, ...((await settings().get("config", { type: "json" })) || {}) };
 }
 
 /* ---------- dates ---------- */
-export function localDate(tz, offsetDays = 0) {
-  const d = new Date(Date.now() + offsetDays * 86400e3);
+export const localDate = (tz, offsetDays = 0) => localDateOf(tz, Date.now() + offsetDays * 86400e3);
+export function localDateOf(tz, time) {
+  const d = new Date(time);
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" })
     .formatToParts(d).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
@@ -48,27 +49,38 @@ export async function update(store, key, fn, tries = 6) {
     const next = await fn(cur ? cur.data : null);
     if (next === undefined) return cur ? cur.data : null; // no change
     if (next === null) { await store.delete(key); return null; }
-    let res;
-    try {
-      res = !cur ? await store.setJSON(key, next, { onlyIfNew: true })
-        : cur.etag ? await store.setJSON(key, next, { onlyIfMatch: cur.etag })
-        : await store.setJSON(key, next); // no etag (local dev store): plain write
-    } catch (e) {
-      // older/local stores without conditional writes: fall back to a plain write
-      await store.setJSON(key, next); return next;
-    }
+    const res = !cur ? await store.setJSON(key, next, { onlyIfNew: true })
+      : cur.etag ? await store.setJSON(key, next, { onlyIfMatch: cur.etag })
+      : await store.setJSON(key, next); // no etag (local dev store): plain write
     if (!res || res.modified !== false) return next;
     await new Promise((r) => setTimeout(r, 40 + Math.random() * 120));
   }
   throw Object.assign(new Error("Busy, please try again"), { status: 409 });
 }
 
-/* ---------- members ---------- */
-export async function allUsers() {
-  const { blobs } = await users().list({ prefix: "u:" });
-  const out = await Promise.all(blobs.map((b) => users().get(b.key, { type: "json" })));
-  return out.filter(Boolean);
+/* ---------- reading many items ---------- */
+// Lists everything under a prefix. A warm function remembers each item by its etag (which changes on every
+// write), so it only fetches what's new. At most 50 reads run at once.
+const seen = new Map();
+export async function listAll(store, prefix) {
+  const { blobs } = await store.list({ prefix });
+  const out = new Array(blobs.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(50, blobs.length) }, async () => {
+    while (i < blobs.length) {
+      const n = i++, { key, etag } = blobs[n], id = store.name + "/" + key, hit = seen.get(id);
+      if (etag && hit && hit.etag === etag) { out[n] = { key, value: JSON.parse(hit.text) }; continue; }
+      const value = await store.get(key, { type: "json" });
+      out[n] = { key, value };
+      if (etag && value) { if (seen.size > 6000) seen.clear(); seen.set(id, { etag, text: JSON.stringify(value) }); }
+    }
+  }));
+  return out.filter((x) => x && x.value);
 }
+export const listItems = async (prefix) => (await listAll(items(), prefix)).map((x) => x.value);
+
+/* ---------- members ---------- */
+export const allUsers = async () => (await listAll(users(), "u:")).map((x) => x.value);
 export const activeMembers = async () => (await allUsers()).filter((u) => !u.disabled);
 export const pubMember = (u) => ({ username: u.username, name: u.name || u.username, role: u.role, color: u.color || null, avatar: u.avatar || null, created: u.created || 0 });
 
@@ -110,10 +122,7 @@ export async function setDayCount(user, date, delta) {
   });
 }
 export async function allDayIndexes() {
-  const { blobs } = await index().list({ prefix: "days/" });
-  const out = {};
-  await Promise.all(blobs.map(async (b) => { const v = await index().get(b.key, { type: "json" }); out[b.key.slice(5)] = (v && v.d) || {}; }));
-  return out;
+  return Object.fromEntries((await listAll(index(), "days/")).map(({ key, value }) => [key.slice(5), value.d || {}]));
 }
 
 /* ---------- keys ---------- */

@@ -10,7 +10,7 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 
 - **Post:** tap the camera button, take a live photo (no gallery uploads) and post. The app stamps the date, time and your name on the photo. Adding a workout type (legs, cardio, football…) and a caption is optional. One post counts per day; extra posts just show in the feed.
 - **Approve:** posts show in the feed with ✓ and ✗ buttons. One approval from someone else counts by default (admin can change it). You can't vote on your own.
-- **Streaks:** the number of days in a row you trained (approved post), took a rest day or had approved time off. Days run midnight to midnight, UK time.
+- **Streaks:** the number of days in a row you trained (approved post), took a rest day or had approved time off. A streak starts with a workout; time off can protect one but can't start one. Days run midnight to midnight, UK time.
 - **Rest days:** up to 2 a week, Monday to Sunday, used automatically on days you don't post. They don't carry over; a 3rd missed day in a week resets the streak to 0.
 - **Time off:** illness, holiday or injury, 1 to 14 days. Needs a majority yes from the rest of the group; voting closes after 48 hours. Approved days protect the streak and don't use rest days.
 - **Friends:** the row of avatars at the top of the feed shows who's trained today (solid ring), who's waiting for votes (dashed), who's on time off and whose streak is at risk (red). Tap anyone to see their week and send a nudge.
@@ -18,7 +18,7 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 - **Warnings (each can be turned off in Me):** 6pm and 10pm if your streak ends at midnight, when you've used your last rest day, and when your time off is ending. Friends get a heads-up when your streak is at risk. There's also an optional 9pm daily summary.
 - **Reactions and comments:** react to any post or celebration with 🔥 💪 👏 😂 🫡 and comment. The person who posted (and anyone else in the thread) gets a notification.
 - **Badges and milestones:** first post, 7/30/100/365-day streaks, 25 and 100 workouts, top of the month and challenge wins. Each one posts a celebration card in the feed and tells the group.
-- **Squad streak:** days in a row that everyone's streak stayed alive, with the group's best.
+- **Squad streak:** days in a row that everyone's streak stayed alive, with the group's best. People count from their first post, so someone new doesn't reset it.
 - **Weekly recap:** every Sunday at 8pm, a card with everyone's training days, who trained most, the longest streak, the squad streak and the photo of the week (most reactions).
 - **Challenges:** anyone can start one, either most training days in a period or a target (e.g. 12 days in January). Live progress bars, and badges for the winners when it ends.
 - **Stats:** tap anyone to see their streak, total workouts, this month, best month, favourite workout, a 6-month calendar and their badges.
@@ -32,6 +32,13 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 - **Squad goals:** one shared target, e.g. 60 workouts in December, with a progress bar and everyone's contribution. A card posts when it's smashed (or missed).
 - **Month in review:** on the 1st, a card with everyone's training days, streaks, reactions, sessions, PBs and the photo of the month.
 - **Polls:** quick questions in Plans ("which night for 5-a-side?"), open for 48 hours. Turn the winner into a plan in one tap.
+- **No signal:** a photo is saved on the phone first and posts itself once there's a connection, only once however many times it retries. It counts for the day it was taken if it arrives by 3am. The app also opens without signal, showing what was last loaded.
+- **Waiting posts hold your streak:** a post still waiting for votes keeps the streak alive until the squad decides, and anyone who hasn't voted gets a reminder at 8pm.
+- **Activity:** the bell lists votes, reactions, comments, tags and plan answers.
+- **Sharing:** after a post, on a new badge, or from your profile, make a picture to send to WhatsApp or Instagram.
+- **Answer from the notification:** on Android, approve a post or answer a plan without opening the app.
+- **Getting set up:** new people see a short checklist (Home Screen, notifications, profile photo, first post).
+- **Add to calendar:** once you've said you're in.
 - **Admin:** add members, reset passwords, disable, delete or make admin, and set approvals per post, rest days a week and the longest time off.
 
 ## Deploy on Netlify (about 10 minutes)
@@ -44,10 +51,10 @@ Built the same way as Rep Lab: one web page, one Netlify Function and Netlify Bl
 | `SESSION_SECRET` | yes | A long random string, 32+ characters. Signs login cookies. Changing it logs everyone out. |
 | `ADMIN_USERNAME` | yes | Your username, e.g. `anthony` |
 | `ADMIN_PASSWORD` | yes | Your first password. Your admin account is created the first time you log in. Change it in the app afterwards (Me → Account). |
-| `PUSH_CONTACT` | optional | Email sent to Apple/Google with notifications. |
+| `PUSH_CONTACT` | optional | Email sent to Apple/Google with notifications. Without it, the site's address is used. |
 
 3. **Deploys → Trigger deploy**, open the site and log in.
-4. **Me → Admin → Add a member** for each friend, then send them their username and password.
+4. **Me → Admin → Create invite link** and send it to your group. They set up their own logins.
 
 Netlify's free tier is plenty for a group of friends. Reminders and warnings run as a scheduled function every 15 minutes (about 2,900 calls a month).
 
@@ -66,6 +73,10 @@ npm test        # streak rules + a full API run against a local Blobs store
 |---|---|
 | `public/index.html` | Page shell and all styles |
 | `public/app.js` | The app: feed, voting, streaks, plans, holidays, account, admin |
+| `public/ui.js` | Flicker-free redraws, sheets and other layers, in-app questions |
+| `public/outbox.js` | Posts saved on the phone until they're sent |
+| `public/share.js` | Draws the share pictures |
+| `public/sw.js` | Offline start, saved photos, notifications and their buttons |
 | `public/streak.js` | Streak rules, shared by the app and the tests |
 | `netlify/functions/api.mjs` | The server: logins, workouts, photos, votes, holidays, plans, push, admin |
 | `netlify/functions/reminders.mjs` | Plan reminders, streak warnings, friend heads-ups and the daily summary |
@@ -77,8 +88,9 @@ npm test        # streak rules + a full API run against a local Blobs store
 ## Data and privacy
 
 - Only logged-in members can see photos and posts. Photos are served through the API, never publicly.
-- Passwords are salted scrypt hashes. Sessions are signed, HttpOnly cookies lasting 30 days. Eight wrong passwords lock an account for 15 minutes.
-- Deleting a workout deletes its photo too.
+- Passwords are salted scrypt hashes. Sessions are signed, HttpOnly cookies lasting 60 days, renewed while you use the app. Eight wrong passwords lock an account for 15 minutes.
+- Deleting a workout deletes its photo too. Logging out clears saved photos and data from the phone.
+- A content security policy only allows the app's own code to run, and the server only sends notifications to the browsers' own push services.
 
 ## Design
 

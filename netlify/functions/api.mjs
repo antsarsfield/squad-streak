@@ -11,13 +11,13 @@ import { getVapid, pushStore, validSub } from "../lib/push.mjs";
 import {
   users, items, photos, settings, getCfg, DEFAULT_CFG, localDate, validDate, TIME, addDays, daysBetween,
   update, allUsers, activeMembers, pubMember, decide, setDayCount, allDayIndexes, rid, wKey, WID, ID, notify,
-  decideTimeOff, votingClosed, majority, localMinutes, index, PREFS,
+  decideTimeOff, votingClosed, localMinutes, localDateOf, index, PREFS, listAll, listItems,
 } from "../lib/core.mjs";
-import { allBadges, checkMilestones, groupStreakInfo, createEvent, listItems, syncCredit, checkGoals } from "../lib/social.mjs";
+import { allBadges, checkMilestones, groupStreakInfo, createEvent, syncCredit, checkGoals } from "../lib/social.mjs";
 import { REACTIONS } from "../../public/badges.js";
-import { runs } from "../../public/streak.js";
+import { runs, withPending } from "../../public/streak.js";
 
-const MAXAGE = 60 * 60 * 24 * 30; // 30 days
+const MAXAGE = 60 * 60 * 24 * 60; // 60 days, renewed while the app is in use
 const UNAME = /^[a-z0-9_.-]{3,32}$/;
 const COLORS = ["#ff5a1f", "#0f9d58", "#2563eb", "#c026d3", "#e11d48", "#0891b2", "#ca8a04", "#7c3aed", "#059669", "#db2777"];
 
@@ -63,14 +63,21 @@ function sessionCookie(req, tok) {
 }
 const issue = (u) => sign({ u: u.username, tv: u.tv, exp: Date.now() + MAXAGE * 1000 });
 const getUser = async (name) => (name && UNAME.test(name) ? await users().get("u:" + name, { type: "json" }) : null);
-const putUser = (u) => users().setJSON("u:" + u.username, u);
+// Changes one person's record without undoing anything saved at the same moment from another phone.
+const patchUser = (name, fn) => update(users(), "u:" + name, (cur) => (cur ? fn(cur) : undefined));
+// Creates someone, unless the username was taken a moment ago.
+async function createUser(u) {
+  const r = await users().setJSON("u:" + u.username, u, { onlyIfNew: true });
+  if (r && r.modified === false) throw Object.assign(new Error("That username is taken"), { status: 400 });
+}
 
 async function auth(req) {
   const p = verify(readCookie(req, "ss_session"));
   if (!p) return null;
   const u = await getUser(p.u);
   if (!u || u.disabled || u.tv !== p.tv) return null;
-  if (!u.lastSeen || Date.now() - u.lastSeen > 5 * 60e3) { u.lastSeen = Date.now(); await putUser(u); }
+  if (!u.lastSeen || Date.now() - u.lastSeen > 5 * 60e3) { u.lastSeen = Date.now(); await patchUser(u.username, (cur) => ({ ...cur, lastSeen: Date.now() })); }
+  u.renew = p.exp - Date.now() < (MAXAGE - 7 * 86400) * 1000; // cookie is over a week old
   return u;
 }
 async function readBody(req, limit = 100_000) {
@@ -84,11 +91,7 @@ async function newColor() {
 }
 
 /* ---------- listing ---------- */
-async function listJSON(prefix) {
-  const st = items();
-  const { blobs } = await st.list({ prefix });
-  return (await Promise.all(blobs.map((b) => st.get(b.key, { type: "json" })))).filter(Boolean);
-}
+const listJSON = listItems;
 const monthsBack = (today, n) => { const out = []; const d = new Date(today.slice(0, 7) + "-15T12:00:00Z"); for (let i = 0; i < n; i++) { out.push(d.toISOString().slice(0, 7)); d.setUTCMonth(d.getUTCMonth() - 1); } return out; };
 async function workoutsFor(months) {
   const all = (await Promise.all(months.map((m) => listJSON(`w/${m}/`)))).flat();
@@ -103,6 +106,19 @@ function parsePhoto(dataUrl) {
   if (buf.length < 1000) throw Object.assign(new Error("That photo didn't come through. Try again."), { status: 400 });
   if (buf.length > 2_500_000) throw Object.assign(new Error("Photo is too large"), { status: 413 });
   return { buf, type: "image/" + m[1] };
+}
+
+/* ---------- a session as a calendar file ---------- */
+function ics(e, cfg) {
+  const t = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/([,;])/g, "\\$1");
+  const d = e.date.replace(/-/g, ""), stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
+  let when = `DTSTART;VALUE=DATE:${d}`;
+  if (e.time) { // an hour long, in UK time
+    const [h, mi] = e.time.split(":").map(Number), pad = (n) => String(n).padStart(2, "0");
+    when = `DTSTART;TZID=${cfg.tz}:${d}T${pad(h)}${pad(mi)}00\r\nDURATION:PT1H`;
+  }
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Squad Streak//EN", "BEGIN:VEVENT", `UID:${e.id}@squad-streak`, `DTSTAMP:${stamp}`, when,
+    `SUMMARY:${t(e.activity)}`, e.place && `LOCATION:${t(e.place)}`, e.note && `DESCRIPTION:${t(e.note)}`, "END:VEVENT", "END:VCALENDAR"].filter(Boolean).join("\r\n") + "\r\n";
 }
 
 /* ---------- voting on workouts and holidays ---------- */
@@ -135,7 +151,7 @@ async function castVote(kind, key, u, b, cfg, ctx) {
     ctx.later(notify([owner], {
       title: after === "approved" ? "Approved ✅" : "Not approved ❌",
       body: after === "approved" ? `Your ${label} was approved.` : `Your ${label} was turned down.`,
-      url: kind === "w" ? "/#feed" : "/#timeoff", tag: "dec-" + item.id,
+      url: kind === "w" ? "/#post/w/" + item.id : "/#timeoff", tag: "dec-" + item.id,
     }));
   }
   return item;
@@ -150,7 +166,7 @@ export async function closeExpiredTimeOff() {
     if (s !== "pending") await update(items(), "h/" + h.id, (cur) => { if (!cur || cur.status !== "pending") return undefined; cur.status = s; cur.closed = true; return cur; });
   }
 }
-async function recheckPending(cfg) {
+async function recheckPending(cfg, later) {
   const members = await activeMembers();
   const today = localDate(cfg.tz);
   const ws = await workoutsFor(monthsBack(today, 2));
@@ -164,20 +180,23 @@ async function recheckPending(cfg) {
     const key = kind === "w" ? wKey(x.id) : "h/" + x.id;
     await update(items(), key, (cur) => { if (!cur || cur.status !== "pending") return undefined; cur.status = s; return cur; });
     if (kind === "w" && s === "approved") await setDayCount(x.user, x.date, +1);
+    if (kind === "w") await syncCredit(key, later);
+    if (s === "approved") later(checkMilestones(x.user, later));
   }
 }
 
 /* ---------- router ---------- */
 export default async (req, context) => {
   const pending = [];
-  const ctx = { later: (p) => { if (context && typeof context.waitUntil === "function") context.waitUntil(p); else pending.push(p); } };
+  const ctx = { later: (p) => { p = Promise.resolve(p).catch((e) => console.error("background job failed", e)); if (context && typeof context.waitUntil === "function") context.waitUntil(p); else pending.push(p); } };
   try {
     const res = await route(req, ctx);
-    if (pending.length) await Promise.allSettled(pending);
+    while (pending.length) await Promise.allSettled(pending.splice(0));
     return res;
   } catch (e) {
-    if (pending.length) await Promise.allSettled(pending);
+    while (pending.length) await Promise.allSettled(pending.splice(0));
     if (e.status) return fail(e.status, e.message);
+    if (e instanceof URIError) return fail(400, "Bad address");
     console.error(e);
     return fail(500, "Something went wrong");
   }
@@ -197,20 +216,21 @@ async function route(req, ctx) {
     const adminName = (process.env.ADMIN_USERNAME || "").trim().toLowerCase();
     if (!u && adminName && name === adminName && process.env.ADMIN_PASSWORD && safeEq(pw, process.env.ADMIN_PASSWORD)) {
       u = { username: name, name: name[0].toUpperCase() + name.slice(1), role: "admin", ...newCreds(pw), created: Date.now(), tv: 1, color: await newColor() };
-      await putUser(u);
+      await createUser(u);
     }
     if (!u || u.disabled) { hashPw(pw, "timing-pad"); return fail(401, "Wrong username or password"); }
     if (u.lockUntil && u.lockUntil > Date.now()) return fail(429, "Too many attempts. Try again in 15 minutes.");
     if (!checkPw(u, pw)) {
-      u.fails = (u.fails || 0) + 1;
-      if (u.fails >= 8) { u.lockUntil = Date.now() + 15 * 60e3; u.fails = 0; }
-      await putUser(u);
+      await patchUser(name, (cur) => {
+        const fails = (cur.fails || 0) + 1;
+        return fails >= 8 ? { ...cur, fails: 0, lockUntil: Date.now() + 15 * 60e3 } : { ...cur, fails };
+      });
       return fail(401, "Wrong username or password");
     }
-    u.fails = 0; u.lockUntil = 0; u.lastSeen = Date.now(); await putUser(u);
+    await patchUser(name, (cur) => ({ ...cur, fails: 0, lockUntil: 0, lastSeen: Date.now() }));
     return json({ user: pubMember(u) }, 200, { "set-cookie": sessionCookie(req, issue(u)) });
   }
-  if (parts[0] === "logout") return json({ ok: true }, 200, { "set-cookie": sessionCookie(req, "") });
+  if (parts[0] === "logout" && m === "POST") return json({ ok: true }, 200, { "set-cookie": sessionCookie(req, "") });
 
   /* ----- invite links (no login needed) ----- */
   if (parts[0] === "invite" && m === "GET" && /^[A-Za-z0-9_-]{16,64}$/.test(parts[1] || "")) {
@@ -229,7 +249,7 @@ async function route(req, ctx) {
     if (await getUser(name)) return fail(400, "That username is taken");
     if ((inv.used || 0) >= 30) return fail(400, "This invite link has been used too many times");
     const nu = { username: name, name: str(b.name, 30) || name, role: "member", ...newCreds(pw), created: Date.now(), tv: 1, color: await newColor(), invitedBy: inv.by };
-    await putUser(nu);
+    await createUser(nu);
     await update(index(), "inv/" + b.token, (cur) => (cur ? { ...cur, used: (cur.used || 0) + 1 } : undefined));
     ctx.later(notify([inv.by], { title: `${nu.name} joined the squad`, body: "They used your invite link.", url: "/#streaks", tag: "join-" + name }));
     return json({ user: pubMember(nu) }, 200, { "set-cookie": sessionCookie(req, issue(nu)) });
@@ -242,7 +262,6 @@ async function route(req, ctx) {
   const isAdmin = u.role === "admin";
 
   if (parts[0] === "me" && m === "GET") return json({ user: pubMember(u) });
-  // Each person's own list of activities for "Suggest a session" (on top of the standard ones)
   // Profile photo: a small square picture each person chooses (from the camera or their photos)
   if (parts[0] === "me" && parts[1] === "avatar" && (m === "POST" || m === "DELETE")) {
     let v = null;
@@ -261,6 +280,7 @@ async function route(req, ctx) {
     if (!r) return fail(404, "Not found");
     return new Response(r.data, { headers: { "content-type": (r.metadata && r.metadata.type) || "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
   }
+  // Each person's own list of activities (on top of the standard ones)
   if (parts[0] === "me" && parts[1] === "acts" && m === "POST") {
     const b = await readBody(req);
     const add = str(b.add, 30), remove = str(b.remove, 30);
@@ -283,9 +303,11 @@ async function route(req, ctx) {
       activeMembers(), workoutsFor(monthsBack(today, 2)), listJSON("h/"), listJSON("e/"), allDayIndexes(),
       pushStore().get(u.username, { type: "json" }), allBadges(), listItems("m/"), listItems("c/"), listItems("s/"), listItems("g/"), listItems("p/"),
     ]);
-    const group = await groupStreakInfo(members.map((x) => x.username), days, holidays, today, cfg.restDays);
+    // posts still waiting for votes hold a streak until the squad decides
+    const held = Object.fromEntries(members.map((x) => [x.username, withPending(days[x.username], workouts.filter((w) => w.user === x.username), today)]));
+    const group = await groupStreakInfo(members.map((x) => x.username), held, holidays, today, cfg.restDays);
     const cutoff = addDays(today, -14);
-    return json({
+    const body = JSON.stringify({
       me: { ...pubMember(u), acts: u.acts || [], units: u.units || "kg" }, today, cfg,
       members: members.map(pubMember),
       workouts, holidays: holidays.sort((a, b) => (a.from < b.from ? 1 : -1)),
@@ -298,6 +320,10 @@ async function route(req, ctx) {
       polls: polls.filter((p) => p.created > Date.now() - 14 * 864e5).sort((a, b) => b.created - a.created),
       push: { subs: (pushRec && pushRec.subs || []).length, prefs: { ...PREFS, ...((pushRec && pushRec.prefs) || {}) } },
     });
+    // the app checks once a minute: if nothing changed, send an empty "same as before" answer
+    const tag = `"${crypto.createHash("sha1").update(body).digest("base64url")}"`;
+    const headers = { "content-type": "application/json", "cache-control": "no-store", etag: tag, ...(u.renew ? { "set-cookie": sessionCookie(req, issue(u)) } : {}) };
+    return req.headers.get("if-none-match") === tag ? new Response(null, { status: 304, headers }) : new Response(body, { headers });
   }
 
   /* ----- older feed months ----- */
@@ -310,24 +336,26 @@ async function route(req, ctx) {
   /* ----- account ----- */
   if (parts[0] === "account" && m === "POST") {
     const b = await readBody(req);
-    if (b.name !== undefined) { const n = str(b.name, 30); if (!n) return fail(400, "Name can't be empty"); u.name = n; }
-    if (b.color && COLORS.includes(b.color)) u.color = b.color;
-    if (b.units === "kg" || b.units === "lb") u.units = b.units;
+    const ch = {};
+    if (b.name !== undefined) { ch.name = str(b.name, 30); if (!ch.name) return fail(400, "Name can't be empty"); }
+    if (b.color && COLORS.includes(b.color)) ch.color = b.color;
+    if (b.units === "kg" || b.units === "lb") ch.units = b.units;
     let cookie = {};
     if (b.next !== undefined) {
       if (!checkPw(u, String(b.current || ""))) return fail(400, "Current password is wrong");
       const next = String(b.next || "");
       if (next.length < 8) return fail(400, "Use at least 8 characters");
-      Object.assign(u, newCreds(next)); u.tv = (u.tv || 1) + 1;
-      cookie = { "set-cookie": sessionCookie(req, issue(u)) };
+      Object.assign(ch, newCreds(next), { tv: (u.tv || 1) + 1 });
+      cookie = { "set-cookie": sessionCookie(req, issue({ ...u, ...ch })) };
     }
-    await putUser(u);
-    return json({ user: pubMember(u) }, 200, cookie);
+    const nu = await patchUser(u.username, (cur) => ({ ...cur, ...ch }));
+    return json({ user: pubMember(nu) }, 200, cookie);
   }
 
   /* ----- photos ----- */
   if (parts[0] === "photo" && m === "GET" && ID.test(parts[1] || "")) {
-    const r = await photos().getWithMetadata(parts[1], { type: "arrayBuffer" });
+    // ?s=1 asks for the small version used in grids; older posts only have the full one
+    const r = (url.searchParams.has("s") && await photos().getWithMetadata("sm/" + parts[1], { type: "arrayBuffer" })) || await photos().getWithMetadata(parts[1], { type: "arrayBuffer" });
     if (!r) return fail(404, "Not found");
     return new Response(r.data, { headers: { "content-type": (r.metadata && r.metadata.type) || "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
   }
@@ -338,27 +366,37 @@ async function route(req, ctx) {
     const activity = str(b.activity, 40) || "Workout", date = String(b.date || today);
     if (!validDate(date)) return fail(400, "Pick a date");
     const back = daysBetween(date, today);
-    // live photos only, so posts are for today; a photo taken just before midnight still counts for that day
-    if (!(back === 0 || (back === 1 && localMinutes(cfg.tz) < 15))) return fail(400, "Posts are for today only. Take a new photo.");
+    // live photos only, so posts are for today. A photo taken before midnight that was stuck without signal
+    // still counts for that day if it arrives by 3am.
+    const takenOn = Number.isFinite(+b.takenAt) && +b.takenAt > 0 && +b.takenAt < 8e15 ? localDateOf(cfg.tz, +b.takenAt) : null;
+    if (!(back === 0 || (back === 1 && localMinutes(cfg.tz) < 180 && takenOn === date))) return fail(400, "Posts are for today only. Take a new photo.");
+    // the phone gives each post its own id, so sending it again after a dropped connection can't post it twice
+    const cid = /^[a-z0-9]{10,20}$/.test(b.cid || "") ? b.cid : rid();
+    const already = await items().get(wKey(`${date}_${cid}`), { type: "json" });
+    if (already) return already.user === u.username ? json({ workout: already }) : fail(400, "Take a new photo");
     const { buf, type } = parsePhoto(b.photo);
+    const small = b.small ? parsePhoto(b.small) : null;
     const mins = Math.max(0, Math.min(600, Math.round(+b.minutes || 0)));
     const members = await activeMembers();
     const tagged = [...new Set((Array.isArray(b.tags) ? b.tags : []).map(String))].filter((t) => t !== u.username && members.some((x) => x.username === t)).slice(0, 10);
     const photo = rid();
     await photos().set(photo, buf, { metadata: { type, user: u.username } });
+    if (small && small.buf.length < 200_000) await photos().set("sm/" + photo, small.buf, { metadata: { type: small.type } });
     const w = {
-      id: `${date}_${rid()}`, user: u.username, activity, date, minutes: mins || null, note: str(b.note, 280),
+      id: `${date}_${cid}`, user: u.username, activity, date, minutes: mins || null, note: str(b.note, 280),
       takenAt: Number.isFinite(+b.takenAt) ? Math.min(+b.takenAt, Date.now()) : Date.now(),
       photo, created: Date.now(), votes: {}, status: "pending",
       tags: Object.fromEntries(tagged.map((t) => [t, "pending"])), credited: [], pb: str(b.pb, 60),
     };
     w.status = decide(w, members.filter((x) => x.username !== u.username).length, cfg);
-    await items().setJSON(wKey(w.id), w);
+    const saved = await items().setJSON(wKey(w.id), w, { onlyIfNew: true });
+    if (saved && saved.modified === false) { await Promise.all([photos().delete(photo), photos().delete("sm/" + photo)]).catch(() => {}); return json({ workout: await items().get(wKey(w.id), { type: "json" }) }); }
     if (w.status === "approved") { await setDayCount(u.username, date, +1); ctx.later(checkMilestones(u.username, ctx.later)); ctx.later(checkGoals(ctx.later)); }
     else ctx.later(notify(members.filter((x) => x.username !== u.username && !tagged.includes(x.username)).map((x) => x.username), {
-      title: w.pb ? `🏆 ${u.name || u.username} set a new PB: ${w.pb}` : `${u.name || u.username} logged ${activity}`, body: "Check the photo and approve it 👀", url: "/#feed", tag: "w-" + w.id,
+      title: w.pb ? `🏆 ${u.name || u.username} set a new PB: ${w.pb}` : `${u.name || u.username} logged ${activity}`, body: "Check the photo and approve it 👀", url: "/#post/w/" + w.id, tag: "w-" + w.id,
+      actions: [{ title: "Approve", path: `workouts/${w.id}/vote`, body: { v: "up" }, done: "Approved ✅" }],
     }));
-    if (tagged.length) ctx.later(notify(tagged, { title: `${u.name || u.username} tagged you in ${activity}`, body: "Did you train together? Confirm it and it counts for your streak too.", url: "/#feed", tag: "t-" + w.id, renotify: true }));
+    if (tagged.length) ctx.later(notify(tagged, { title: `${u.name || u.username} tagged you in ${activity}`, body: "Did you train together? Confirm it and it counts for your streak too.", url: "/#post/w/" + w.id, tag: "t-" + w.id, renotify: true, actions: [{ title: "Yes, count it", path: `workouts/${w.id}/tag`, body: { yes: true }, done: "Counted for your streak 🔥" }, { title: "Not me", path: `workouts/${w.id}/tag`, body: { yes: false }, done: "Removed" }] }));
     return json({ workout: w });
   }
   if (parts[0] === "workouts" && WID.test(parts[1] || "")) {
@@ -373,7 +411,7 @@ async function route(req, ctx) {
         cur.tags[u.username] = b.yes ? "yes" : "no"; owner = cur.user; act = cur.activity; return cur;
       });
       await syncCredit(key, ctx.later);
-      if (b.yes) ctx.later(notify([owner], { title: `${u.name || u.username} confirmed they trained with you`, body: act, url: "/#feed", tag: "tc-" + parts[1] }));
+      if (b.yes) ctx.later(notify([owner], { title: `${u.name || u.username} confirmed they trained with you`, body: act, url: "/#post/w/" + parts[1], tag: "tc-" + parts[1] }));
       return json({ workout: await items().get(key, { type: "json" }) });
     }
     if (m === "DELETE" && !parts[2]) {
@@ -381,7 +419,7 @@ async function route(req, ctx) {
       if (!w) return fail(404, "Not found");
       if (w.user !== u.username && !isAdmin) return fail(403, "Only the person who logged it (or an admin) can delete it");
       await items().delete(key);
-      await photos().delete(w.photo).catch(() => {});
+      await Promise.all([photos().delete(w.photo), photos().delete("sm/" + w.photo)]).catch(() => {});
       if (w.status === "approved") await setDayCount(w.user, w.date, -1);
       for (const t of w.credited || []) await setDayCount(t, w.date, -1);
       return json({ ok: true });
@@ -479,7 +517,8 @@ async function route(req, ctx) {
       const it = await update(items(), key, (cur) => {
         if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
         cur.reactions = cur.reactions || {};
-        if (e) cur.reactions[u.username] = e; else delete cur.reactions[u.username];
+        cur.reactedAt = cur.reactedAt || {};
+        if (e) { cur.reactions[u.username] = e; cur.reactedAt[u.username] = Date.now(); } else { delete cur.reactions[u.username]; delete cur.reactedAt[u.username]; }
         return cur;
       });
       return json({ reactions: it.reactions });
@@ -495,7 +534,7 @@ async function route(req, ctx) {
         owner = cur.user; return cur;
       });
       const thread = [...new Set([owner, ...it.comments.map((c) => c.user)])].filter((x) => x && x !== u.username);
-      if (thread.length) ctx.later(notify(thread, { title: `${u.name || u.username} commented`, body: text.slice(0, 120), url: "/#feed", tag: "c-" + id }));
+      if (thread.length) ctx.later(notify(thread, { title: `${u.name || u.username} commented`, body: text.slice(0, 120), url: `/#post/${parts[1]}/${id}`, tag: "c-" + id }));
       return json({ comments: it.comments });
     }
     if (parts[0] === "comments" && m === "DELETE" && /^[a-z0-9]{6,20}$/.test(parts[3] || "")) {
@@ -598,7 +637,8 @@ async function route(req, ctx) {
     const t = await getUser(parts[1]);
     if (!t) return fail(404, "Not found");
     const [dayIdx, hols] = await Promise.all([index().get("days/" + t.username, { type: "json" }), listJSON("h/")]);
-    const all = runs((dayIdx && dayIdx.d) || {}, hols.filter((h) => h.user === t.username), today, cfg.restDays);
+    const recent = (await workoutsFor(monthsBack(today, 2))).filter((w) => w.user === t.username);
+    const all = runs(withPending((dayIdx && dayIdx.d) || {}, recent, today), hols.filter((h) => h.user === t.username), today, cfg.restDays);
     const own = t.username === u.username;
     const want = url.searchParams.get("from");
     const run = want ? all.find((r) => r.from === want) : all.find((r) => r.live);
@@ -625,6 +665,11 @@ async function route(req, ctx) {
 
   if (parts[0] === "events" && ID.test(parts[1] || "")) {
     const key = "e/" + parts[1];
+    if (parts[2] === "calendar" && m === "GET") {
+      const e = await items().get(key, { type: "json" });
+      if (!e) return fail(404, "Not found");
+      return new Response(ics(e, cfg), { headers: { "content-type": "text/calendar; charset=utf-8", "content-disposition": 'inline; filename="session.ics"', "cache-control": "no-store" } });
+    }
     if (parts[2] === "respond" && m === "POST") {
       const b = await readBody(req);
       const r = ["going", "no", "alt", "maybe"].includes(b.r) ? b.r : null;
@@ -734,8 +779,7 @@ async function route(req, ctx) {
         return json({ invite: inv });
       }
       if (m === "GET") {
-        const { blobs } = await index().list({ prefix: "inv/" });
-        const list = (await Promise.all(blobs.map((x) => index().get(x.key, { type: "json" })))).filter((x) => x && x.exp > Date.now());
+        const list = (await listAll(index(), "inv/")).map((x) => x.value).filter((x) => x.exp > Date.now());
         return json({ invites: list.sort((a, b) => b.created - a.created) });
       }
       if (m === "DELETE" && parts[2]) { await index().delete("inv/" + parts[2]); return json({ ok: true }); }
@@ -751,7 +795,7 @@ async function route(req, ctx) {
       if (pw.length < 8) return fail(400, "Password: at least 8 characters");
       if (await getUser(name)) return fail(400, "That username is taken");
       const nu = { username: name, name: str(b.name, 30) || name, role: b.role === "admin" ? "admin" : "member", ...newCreds(pw), created: Date.now(), tv: 1, color: await newColor() };
-      await putUser(nu);
+      await createUser(nu);
       return json({ user: pubMember(nu) });
     }
     if (parts[1] === "users" && parts[2]) {
@@ -762,18 +806,19 @@ async function route(req, ctx) {
         await users().delete("u:" + t.username);
         await photos().delete("av/" + t.username).catch(() => {});
         await pushStore().delete(t.username).catch(() => {});
-        await recheckPending(cfg);
+        await recheckPending(cfg, ctx.later);
         return json({ ok: true });
       }
       if (m === "POST") {
         const b = await readBody(req);
-        if (b.password !== undefined) { if (String(b.password).length < 8) return fail(400, "Password: at least 8 characters"); Object.assign(t, newCreds(String(b.password))); t.tv = (t.tv || 1) + 1; t.fails = 0; t.lockUntil = 0; }
-        if (typeof b.disabled === "boolean") { if (t.username === u.username) return fail(400, "You can't disable yourself"); t.disabled = b.disabled; t.tv = (t.tv || 1) + 1; }
-        if (b.role === "admin" || b.role === "member") { if (t.username === u.username && b.role !== "admin") return fail(400, "You can't remove your own admin role"); t.role = b.role; }
-        if (b.name !== undefined) t.name = str(b.name, 30) || t.username;
-        await putUser(t);
-        if (typeof b.disabled === "boolean") await recheckPending(cfg);
-        return json({ user: { ...pubMember(t), disabled: !!t.disabled } });
+        const ch = {};
+        if (b.password !== undefined) { if (String(b.password).length < 8) return fail(400, "Password: at least 8 characters"); Object.assign(ch, newCreds(String(b.password)), { tv: (t.tv || 1) + 1, fails: 0, lockUntil: 0 }); }
+        if (typeof b.disabled === "boolean") { if (t.username === u.username) return fail(400, "You can't disable yourself"); ch.disabled = b.disabled; ch.tv = (t.tv || 1) + 1; }
+        if (b.role === "admin" || b.role === "member") { if (t.username === u.username && b.role !== "admin") return fail(400, "You can't remove your own admin role"); ch.role = b.role; }
+        if (b.name !== undefined) ch.name = str(b.name, 30) || t.username;
+        const nt = await patchUser(t.username, (cur) => ({ ...cur, ...ch }));
+        if (typeof b.disabled === "boolean") await recheckPending(cfg, ctx.later);
+        return json({ user: { ...pubMember(nt), disabled: !!nt.disabled } });
       }
     }
     if (parts[1] === "settings" && m === "POST") {
@@ -785,7 +830,7 @@ async function route(req, ctx) {
       if (b.restDays !== undefined) { if (!int(b.restDays, 0, 6)) return fail(400, "Rest days: 0 to 6"); next.restDays = +b.restDays; }
       if (b.maxHoliday !== undefined) { if (!int(b.maxHoliday, 1, 14)) return fail(400, "Longest time off: 1 to 14 days"); next.maxHoliday = +b.maxHoliday; }
       await settings().setJSON("config", next);
-      if (next.need < cfg.need) await recheckPending(next);
+      if (next.need < cfg.need) await recheckPending(next, ctx.later);
       return json({ cfg: next });
     }
   }

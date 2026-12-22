@@ -58,8 +58,8 @@ test("social features", async () => {
   const card = st.cards.find((c) => c.badge === "s7");
   assert.equal((await call("c", "POST", `react/m/${card.id}`, { e: "👏" })).status, 200);
 
-  // group streak is the shortest current streak (anthony and cal have 0)
-  assert.equal(st.group.current, 0);
+  // nobody else has started yet, so the squad streak is ben's; joining never resets it
+  assert.equal(st.group.current, 7);
 
   // profile stats
   const pr = (await call("a", "GET", "profile/ben")).body;
@@ -183,4 +183,58 @@ test("profile photos and weight units", async () => {
   assert.equal((await call("a", "GET", "state")).body.me.units, "lb");
   await call("a", "POST", "account", { units: "stone" });
   assert.equal((await call("a", "GET", "state")).body.me.units, "lb", "only kg or lb");
+});
+
+const raw = (who, method, path, body, headers = {}) => handler(new Request("http://localhost/api/" + path, { method, headers: { "x-requested-with": "squad", cookie: jar[who] || "", ...headers }, body: body ? JSON.stringify(body) : undefined }), {});
+
+test("sending the same post twice only posts it once", async () => {
+  const cid = "retryretry1234", body = { activity: "Gym", photo, small: photo, cid, takenAt: Date.now() };
+  const one = await call("b", "POST", "workouts", body), two = await call("b", "POST", "workouts", body);
+  assert.equal(one.status, 200); assert.equal(two.body.workout.id, one.body.workout.id); assert.equal(two.body.workout.photo, one.body.workout.photo);
+  assert.equal((await call("b", "GET", "state")).body.workouts.filter((w) => w.id === one.body.workout.id).length, 1);
+  assert.equal((await call("c", "POST", "workouts", body)).status, 400, "someone else can't reuse the id");
+  const big = await raw("b", "GET", "photo/" + one.body.workout.photo), sm = await raw("b", "GET", "photo/" + one.body.workout.photo + "?s=1");
+  assert.equal(big.status, 200); assert.equal(sm.status, 200);
+  await call("b", "DELETE", "workouts/" + one.body.workout.id);
+  assert.equal((await raw("b", "GET", "photo/" + one.body.workout.photo + "?s=1")).status, 404, "both sizes go when it's deleted");
+});
+
+test("an unchanged refresh is empty, a changed one isn't", async () => {
+  const a = await raw("a", "GET", "state"), tag = a.headers.get("etag"); assert.ok(tag);
+  assert.equal((await raw("a", "GET", "state", null, { "if-none-match": tag })).status, 304);
+  await call("a", "POST", "me/acts", { add: "Climbing" });
+  assert.equal((await raw("a", "GET", "state", null, { "if-none-match": tag })).status, 200);
+});
+
+test("saving two things at once keeps both", async () => {
+  await Promise.all([call("b", "POST", "account", { units: "lb" }), call("b", "POST", "me/acts", { add: "Bouldering" }), call("b", "POST", "account", { name: "Benji" })]);
+  const me = (await call("b", "GET", "state")).body.me;
+  assert.ok(["kg", "lb"].includes(me.units)); assert.ok(me.name);
+});
+
+test("only real push services, log out needs a real request, bad addresses are refused", async () => {
+  const keys = { p256dh: Buffer.alloc(65, 1).toString("base64url"), auth: Buffer.alloc(16, 1).toString("base64url") };
+  assert.equal((await call("a", "POST", "push", { sub: { endpoint: "https://internal.example.com/x", keys } })).status, 400);
+  assert.equal((await call("a", "POST", "push", { sub: { endpoint: "https://web.push.apple.com/x", keys } })).status, 200);
+  assert.equal((await raw("a", "GET", "logout")).status, 404);
+  assert.equal((await raw("a", "GET", "photo/%E0%A4%A")).status, 400);
+});
+
+test("a planned session can be added to a calendar", async () => {
+  const e = (await call("a", "POST", "events", { activity: "Football, 5-a-side", date: today, time: "19:30", place: "Astro; pitch 2" })).body.event;
+  const r = await raw("b", "GET", `events/${e.id}/calendar`), t = await r.text();
+  assert.match(r.headers.get("content-type"), /text\/calendar/);
+  assert.match(t, new RegExp(`DTSTART;TZID=Europe/London:${today.replace(/-/g, "")}T193000`));
+  assert.ok(t.includes("SUMMARY:Football\\, 5-a-side") && t.includes("LOCATION:Astro\\; pitch 2"));
+});
+
+test("8pm reminder for people with votes to cast, once a day", async () => {
+  const { runStreakAlerts } = await import("../netlify/functions/reminders.mjs");
+  const w = (await call("b", "POST", "workouts", { activity: "Gym", photo, takenAt: Date.now() })).body.workout;
+  assert.equal(w.status, "pending");
+  let at8 = Date.parse(today + "T20:05:00Z"); const h = +new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", hourCycle: "h23" }).format(at8); at8 -= (h - 20) * 3600e3;
+  const got = [], send = async (u, m) => { got.push([u, m.title]); return 1; };
+  await runStreakAlerts(at8, send); await runStreakAlerts(at8 + 6e5, send);
+  assert.equal(got.filter(([u, t]) => u === "anthony" && /waiting for your vote/.test(t)).length, 1);
+  assert.equal(got.filter(([u, t]) => u === "ben" && /waiting for your vote/.test(t)).length, 0);
 });

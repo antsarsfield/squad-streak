@@ -1,10 +1,20 @@
 {
+  "id": "/",
   "name": "Squad Streak",
   "short_name": "Streak",
+  "description": "Keep your workout streak going with your mates.",
+  "lang": "en-GB",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#12151b",
   "theme_color": "#12151b",
+  "categories": ["fitness", "health", "social"],
+  "shortcuts": [
+    { "name": "Post a workout", "short_name": "Post", "url": "/#log", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Plans", "url": "/#plans", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ],
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },

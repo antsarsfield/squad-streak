@@ -52,3 +52,34 @@ test("runs lists past streaks and marks the live one", () => {
   assert.deepEqual([r[0].from, r[0].to, r[0].len, !!r[0].live], ["2026-12-01", "2026-12-03", 3, false]);
   assert.deepEqual([r[1].from, r[1].len, r[1].live], ["2026-12-10", 3, true]);
 });
+
+test("time off protects a streak but can't start one", async () => {
+  const { streak, runs } = await import("../public/streak.js");
+  const off = [{ status: "approved", from: "2026-12-01", to: "2026-12-14" }];
+  const none = streak({}, off, "2026-12-14", 2);
+  assert.equal(none.current, 0); assert.equal(none.best, 0); assert.equal(none.todayDone, false);
+  const kept = streak({ "2026-11-30": 1 }, off, "2026-12-14", 2);
+  assert.equal(kept.current, 15); assert.equal(kept.todayDone, false, "on time off is not the same as trained today");
+  assert.equal(runs({ "2026-11-30": 1 }, off, "2026-12-14", 2).at(-1).len, 15);
+  assert.deepEqual(runs({}, off, "2026-12-14", 2), []);
+});
+
+test("a post waiting for votes holds the streak, today's doesn't count early", async () => {
+  const { streak, withPending } = await import("../public/streak.js");
+  const days = { "2026-12-14": 1, "2026-12-15": 1 }, post = (date, status) => ({ date, status });
+  assert.equal(streak(days, [], "2026-12-17", 0).current, 0);
+  assert.equal(streak(withPending(days, [post("2026-12-16", "pending")], "2026-12-17"), [], "2026-12-17", 0).current, 3);
+  assert.equal(streak(withPending(days, [post("2026-12-16", "denied")], "2026-12-17"), [], "2026-12-17", 0).current, 0);
+  assert.deepEqual(withPending(days, [post("2026-12-17", "pending")], "2026-12-17"), days);
+});
+
+test("squad streak: new people don't reset it, breaking a streak does", async () => {
+  const { groupStreak } = await import("../public/streak.js");
+  const run = (from, to) => Object.fromEntries(Array.from({ length: to - from + 1 }, (_, i) => [`2026-12-${String(from + i).padStart(2, "0")}`, 1]));
+  const T = "2026-12-20";
+  assert.equal(groupStreak(["a", "b"], { a: run(1, 20), b: run(18, 20) }, [], T, 0), 20, "b joined on the 18th");
+  assert.equal(groupStreak(["a", "b"], { a: run(1, 20) }, [], T, 0), 20, "b hasn't posted yet");
+  assert.equal(groupStreak(["a", "b"], { a: run(1, 20), b: { ...run(2, 5), ...run(15, 20) } }, [], T, 0), 6, "b broke theirs");
+  assert.equal(groupStreak(["a", "b"], { a: run(1, 20), b: run(2, 5) }, [], T, 0), 0);
+  assert.equal(groupStreak(["a"], {}, [], T, 0), 0);
+});
