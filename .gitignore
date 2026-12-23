@@ -3,3 +3,4 @@ node_modules/
 .env
 .blobs-test/
 .blobs-dev/
+.blobs-*/

@@ -39,7 +39,7 @@ function one(have, want) {
 const stack = [];
 export const topLayer = () => stack[stack.length - 1] || null;
 export function openLayer(el, onClose) {
-  const app = document.getElementById("app"), back = document.activeElement;
+  const app = document.getElementById("shell"), back = document.activeElement;
   const below = topLayer(); if (below) below.el.inert = true; else app.inert = true;
   document.body.classList.add("noscroll");
   let open = true, watcher = null;
@@ -95,9 +95,9 @@ export function ask({ title, body = "", ok = "OK", danger = false, input = null 
   return new Promise((resolve) => {
     let answer = input ? null : false;
     const e = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    sheet(`<h2>${e(title)}</h2>${body ? `<p class="mute">${e(body)}</p>` : ""}
+    sheet(`<h2>${e(title)}</h2>${body ? `<p class="sub">${e(body)}</p>` : ""}
       ${input ? `<div class="fld"><input class="in" id="askin" data-autofocus maxlength="${input.max || 200}" placeholder="${e(input.placeholder || "")}" aria-label="${e(input.label || title)}" value="${e(input.value || "")}" autocomplete="off" autocapitalize="${input.cap || "sentences"}"></div>` : ""}
-      <div class="btns" style="margin-top:16px"><button class="btn" data-close>Cancel</button><button class="btn ${danger ? "no" : "pri"}" id="askok">${e(ok)}</button></div>`, (el, close) => {
+      <div class="btns"><button class="btn ghost" data-close>Cancel</button><button class="btn ${danger ? "danger" : "acc"}" id="askok">${e(ok)}</button></div>`, (el, close) => {
       const yes = () => { answer = input ? el.querySelector("#askin").value : true; close(); };
       el.querySelector("#askok").onclick = yes;
       if (input) el.querySelector("#askin").onkeydown = (ev) => { if (ev.key === "Enter") yes(); };

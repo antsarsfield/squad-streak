@@ -7,7 +7,7 @@
 import { pushStore, pushUser } from "../lib/push.mjs";
 import { getCfg, localDate, items, activeMembers, update, allDayIndexes, listItems, decideTimeOff, PREFS } from "../lib/core.mjs";
 import { streak, withPending } from "../../public/streak.js";
-import { weeklyRecap, monthlyWinner, finishChallenges, runSeries, checkGoals, monthlyReview, planActions } from "../lib/social.mjs";
+import { weeklyRecap, monthlyWinner, finishChallenges, runSeries, checkGoals, monthlyReview, monthlyAwardsCard, planActions } from "../lib/social.mjs";
 
 const HOUR = 60 * 60e3;
 export const QUIET = { from: 22, to: 8 };
@@ -91,7 +91,7 @@ export async function runStreakAlerts(now = Date.now(), send = pushUser) {
       atRisk: s.current > 0 && !s.todayDone && !posted && !offToday && s.restLeft === 0,
       usedLastRest: s.current > 0 && s.restLeft === 0 && !coveredY && cfg.restDays > 0,
       offEnds: hs.find((h) => h.status === "approved" && h.to === today),
-      posted: s.todayDone || posted, offToday,
+      posted: s.todayDone || posted, offToday, resting: m.rest === today,
     };
   }
   // recipients: people with notifications on this phone
@@ -128,7 +128,7 @@ export async function runStreakAlerts(now = Date.now(), send = pushUser) {
     }
     if (inSlot(hour, SLOTS.summary) && p.summary) {
       const done = members.filter((m) => info[m.username].posted).length;
-      await once(u, "summary", { title: `Today: ${done} of ${members.length} trained`, body: `Your streak: ${me.s.current} day${me.s.current === 1 ? "" : "s"}${me.posted ? ", done for today" : me.offToday ? ", on time off" : `, ${me.s.restLeft} rest day${me.s.restLeft === 1 ? "" : "s"} left this week`}.`, url: "/#streaks", tag: "summary" });
+      await once(u, "summary", { title: `Today: ${done} of ${members.length} trained`, body: `Your streak: ${me.s.current} day${me.s.current === 1 ? "" : "s"}${me.posted ? ", done for today" : me.offToday ? ", on time off" : me.resting ? ", resting today" : `, ${me.s.restLeft} rest day${me.s.restLeft === 1 ? "" : "s"} left this week`}.`, url: "/#streaks", tag: "summary" });
     }
   }
   for (const [u, r] of Object.entries(recs)) if (r.dirty) { delete r.dirty; await update(pushStore(), u, (cur) => cur ? { ...cur, sent: r.sent } : undefined); }
@@ -145,6 +145,7 @@ export async function runSocialJobs(now = Date.now()) {
     await safely("challenges", () => finishChallenges(later));
     await safely("monthly winner", () => monthlyWinner(now, later));
     await safely("month in review", () => monthlyReview(now, later));
+    await safely("monthly awards", () => monthlyAwardsCard(later));
     await safely("goals", () => checkGoals(later));
   }
   await safely("weekly recap", () => weeklyRecap(now, later));

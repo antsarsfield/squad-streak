@@ -1,4 +1,4 @@
-// Shared helpers for Squad Streak: storage, settings, dates, approvals, push fan-out.
+// Shared helpers for Let's Gym: storage, settings, dates, approvals, push fan-out.
 import { getStore } from "@netlify/blobs";
 import { pushUser } from "./push.mjs";
 
@@ -9,12 +9,17 @@ export const index = () => getStore({ name: "squad-index", consistency: "strong"
 export const settings = () => getStore({ name: "squad-settings", consistency: "strong" });
 
 export const DEFAULT_CFG = {
-  groupName: "Squad Streak",
+  groupName: "Let's Gym",
   need: 1,          // approvals needed (capped at the number of other members)
   restDays: 2,      // rest days allowed per Mon–Sun week, used automatically on days without a post
   maxHoliday: 14,   // longest time off in days (1 to 14)
+  freezeEvery: 14,  // training days needed to earn each streak freeze
+  flagsPerWeek: 3,  // how many posts each person can flag in 7 days
+  off: [],          // features the admin has switched off for the whole group
   tz: "Europe/London",
 };
+// Everything an admin can switch off. The app hides these; the server stops new flags, freezes and scheduled cards.
+export const FEATURES = ["dual", "tag", "flag", "reacts", "comments", "freeze", "group", "badges", "recap", "awards", "timeoff", "saves", "stories", "plans", "polls", "goals", "challenges"];
 // Notification settings, all on except the daily summary.
 export const PREFS = { votes: true, warn6: true, warn10: true, lastRest: true, timeOffEnd: true, friends: true, summary: false };
 export async function getCfg() {
@@ -82,7 +87,7 @@ export const listItems = async (prefix) => (await listAll(items(), prefix)).map(
 /* ---------- members ---------- */
 export const allUsers = async () => (await listAll(users(), "u:")).map((x) => x.value);
 export const activeMembers = async () => (await allUsers()).filter((u) => !u.disabled);
-export const pubMember = (u) => ({ username: u.username, name: u.name || u.username, role: u.role, color: u.color || null, avatar: u.avatar || null, created: u.created || 0 });
+export const pubMember = (u) => ({ username: u.username, name: u.name || u.username, role: u.role, color: u.color || null, avatar: u.avatar || null, bio: u.bio || "", rest: u.rest || null, created: u.created || 0 });
 
 /* ---------- approvals ---------- */
 // Approved when approvals reach the target; rejected when denials reach it and outnumber approvals.

@@ -1,5 +1,5 @@
 <svg viewBox="0 0 780 460" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d">
-  <title id="t">Squad Streak architecture</title>
+  <title id="t">Let's Gym architecture</title>
   <desc id="d">Phones talk to one Netlify Function, which reads and writes Netlify Blobs and sends push notifications. An hourly function sends streak reminders.</desc>
   <defs>
     <marker id="a" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#5b6170"/></marker>

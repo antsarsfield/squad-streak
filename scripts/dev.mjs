@@ -35,7 +35,7 @@ http.createServer(async (req, res) => {
   if (!fs.existsSync(f)) { res.writeHead(404); return res.end("Not found"); }
   res.writeHead(200, { ...headers, "content-type": types[path.extname(f)] || "application/octet-stream" });
   fs.createReadStream(f).pipe(res);
-}).listen(port, () => console.log(`Squad Streak dev: http://localhost:${port}  (login ${process.env.ADMIN_USERNAME} / ${process.env.ADMIN_PASSWORD})`));
+}).listen(port, () => console.log(`Let's Gym dev: http://localhost:${port}  (login ${process.env.ADMIN_USERNAME} / ${process.env.ADMIN_PASSWORD})`));
 
 async function seedDemo() {
   const { setDayCount, items, localDate } = await import("../netlify/lib/core.mjs");
@@ -49,7 +49,7 @@ async function seedDemo() {
   const photo = (f) => "data:image/jpeg;base64," + fs.readFileSync(new URL("./demo/" + f, import.meta.url)).toString("base64");
   await call("anthony", "POST", "login", { username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD });
   await call("anthony", "POST", "account", { name: "Anthony" });
-  await call("anthony", "POST", "admin/settings", { groupName: "The Squad" });
+  await call("anthony", "POST", "admin/settings", { groupName: "Gym Lads" });
   for (const [u, n] of [["ben", "Ben"], ["cal", "Callum"], ["dan", "Dan"]]) {
     await call("anthony", "POST", "admin/users", { username: u, name: n, password: u + "pass123" });
     await call(u, "POST", "login", { username: u, password: u + "pass123" });
@@ -63,6 +63,10 @@ async function seedDemo() {
   await call("dan", "POST", `workouts/${c.id}/vote`, { v: "up" });
   await call("dan", "POST", "workouts", { activity: "Swimming", note: "40 lengths", photo: photo("swim.jpg") });
   await call("cal", "POST", `workouts/${b.id}/vote`, { v: "up" });
+  // a dual photo that someone flags, and people's training last month
+  const e2 = (await call("ben", "POST", "workouts", { activity: "Push", note: "Second session, quick one", photo: photo("gym.jpg"), photo2: photo("swim.jpg") })).workout;
+  await call("cal", "POST", `workouts/${e2.id}/vote`, { v: "up" }); await call("dan", "POST", `workouts/${e2.id}/flag`, {});
+  for (const [u, n] of [["anthony", 11], ["ben", 15], ["cal", 9], ["dan", 12]]) for (let k = 0; k < n; k++) await setDayCount(u, new Date(Date.parse(today.slice(0, 8) + "01T12:00:00Z") - (2 + k * 2) * 864e5).toISOString().slice(0, 10), 1);
   // time off and plans
   await call("dan", "POST", "holidays", { kind: "holiday", from: day(-3), to: day(-9), reason: "Tenerife" });
   const e = (await call("ben", "POST", "events", { activity: "Badminton", date: day(-1), time: "19:30", place: "Leisure centre", note: "Court booked for 2 hours" })).event;
@@ -84,9 +88,10 @@ async function seedDemo() {
   const gs = (await call("anthony", "POST", "events", { activity: "Gym", date: today, time: "07:00", place: "PureGym" })).event;
   await call("ben", "POST", `events/${gs.id}/respond`, { r: "going" }); await call("dan", "POST", `events/${gs.id}/respond`, { r: "going" });
   await call("anthony", "POST", `events/${gs.id}/attendance`, { users: ["anthony", "ben"] });
-  const { weeklyRecap, monthlyReview } = await import("../netlify/lib/social.mjs");
+  const { weeklyRecap, monthlyReview, monthlyAwardsCard } = await import("../netlify/lib/social.mjs");
   await weeklyRecap(Date.now(), () => {}, true);
   await monthlyReview(Date.now(), () => {}, true);
+  await monthlyAwardsCard(() => {}, true);
   void items;
   console.log("Demo data ready: log in as anthony, ben, cal or dan (password: <name>pass123, admin: devpass123)");
 }

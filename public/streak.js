@@ -94,3 +94,17 @@ export function runs(workoutDays, holidays, today, restDays = 2) {
 }
 
 export const _test = { toN, toS, weekOf };
+
+/* ---------- streak freezes ---------- */
+// One freeze is earned for every `every` training days. A freeze covers the day it's used on; if you end up
+// training that day after all, you get it back.
+export function freezes(dayMap, holidays, every) {
+  const total = Object.values(dayMap || {}).filter((n) => n > 0).length;
+  const used = (holidays || []).filter((h) => h.kind === "freeze" && h.status === "approved" && !((dayMap || {})[h.from] > 0)).length;
+  return { left: Math.max(0, Math.floor(total / every) - used), next: every - (total % every) };
+}
+
+/* ---------- flagged posts ---------- */
+// A flagged post still counts. If nobody checks it within 24 hours the flag lapses and it carries on counting.
+export const FLAG_WINDOW = 24 * 3600e3;
+export const flagOpen = (w, now = Date.now()) => !!(w && w.flag && w.status === "approved" && now - w.flag.at < FLAG_WINDOW);

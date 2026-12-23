@@ -1,9 +1,9 @@
 {
   "name": "squad-streak",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Squad Streak: a private group workout streak app with photo proof, group approvals, holidays and planned sessions. Hosted on Netlify.",
+  "description": "Let's Gym (built on Squad Streak): a private group gym streak app with photo proof, group approvals, holidays and planned sessions. Hosted on Netlify.",
   "dependencies": {
     "@netlify/blobs": "^10.7.0"
   },

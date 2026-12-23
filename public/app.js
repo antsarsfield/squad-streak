@@ -1,34 +1,48 @@
-// Squad Streak front end. Camera-first and simple: Feed, Streaks, (camera), Plans, Me.
-import { streak, coveredDays, daysIn, withPending } from "/streak.js";
-import { BADGES, REACTIONS } from "/badges.js";
+// Let's Gym front end. Five pages you can swipe between: Feed, Plans, Camera, Streaks, You.
+import { streak, coveredDays, daysIn, withPending, runs, freezes, flagOpen } from "/streak.js";
+import { BADGES, BADGE_GROUPS, REACTIONS } from "/badges.js";
+import { AWARDS, monthlyAwards } from "/awards.js";
 import { morph, sheet, ask, openLayer, closeLayers, topLayer } from "/ui.js";
 import { outbox, newId } from "/outbox.js";
 import { drawCard, shareImage } from "/share.js";
+import { I, ic, at, chevron, DAY, WORDMARK, MEDALS, badgeColours, badgeSvg, awardIcon } from "/look.js";
 
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $("#app");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const ic = (n, cls = "") => `<svg class="i ${cls}" aria-hidden="true"><use href="/sprite.svg#${n}"/></svg>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+document.body.insertAdjacentHTML("afterbegin", badgeColours());
 
-// Optional workout types. Anything else goes in the caption.
+// Optional workout types. Anything else can be typed in and saved for next time.
 const TYPES = [
-  ["Gym", "dumbbell"], ["Legs", "dumbbell"], ["Upper body", "dumbbell"], ["Cardio", "heart-pulse"], ["Running", "footprints"],
+  ["Legs", "dumbbell"], ["Push", "dumbbell"], ["Pull", "dumbbell"], ["Cardio", "heart-pulse"], ["Gym", "dumbbell"], ["Upper body", "dumbbell"], ["Running", "footprints"],
   ["Swimming", "waves"], ["Football", "volleyball"], ["Badminton", "feather"], ["Cycling", "bike"], ["Walking", "footprints"], ["Class", "activity"],
 ];
 const typeIcon = (a) => (TYPES.find(([n]) => n.toLowerCase() === String(a).toLowerCase()) || [0, "activity"])[1];
-const OFF = { holiday: ["Holiday", "plane"], ill: ["Illness", "thermometer"], injury: ["Injury", "bandage"], save: ["Streak save", "shield-check"] };
+const OFF = { ill: ["Ill", "thermometer"], holiday: ["Holiday", "plane"], injury: ["Injury", "bandage"], other: ["Other", "clock"], save: ["Streak save", "shield-check"], freeze: ["Freeze", "clock"] };
 const NOTIFS = [
   ["votes", "Waiting for your vote", "At 8pm, if posts or time off still need your yes or no"],
-  ["warn6", "6pm warning", "If your streak ends at midnight"],
-  ["warn10", "10pm warning", "Last call before midnight"],
+  ["warn6", "6pm streak warning", "If your streak ends at midnight"],
+  ["warn10", "10pm streak warning", "Last call before midnight"],
   ["lastRest", "Last rest day used", "So you know you can't miss another day this week"],
   ["timeOffEnd", "Time off ending", "On the last day of your time off"],
   ["friends", "Friends at risk", "When a friend's streak is about to end, so you can nudge them"],
   ["summary", "Daily summary", "Who trained today, at 9pm"],
 ];
+// What the admin can switch off for the whole group.
+const FEATURES = [["dual", "Dual photo (gym shot and selfie)"], ["tag", "Tag friends in posts"], ["flag", "Flagging posts"], ["reacts", "Reactions"], ["comments", "Comments"], ["freeze", "Streak freezes"], ["saves", "Streak saves"],
+  ["timeoff", "Time off requests"], ["group", "Group streak"], ["badges", "Badges"], ["stories", "Streak stories"], ["recap", "Weekly recap"], ["awards", "Monthly awards"], ["goals", "Group goals"], ["challenges", "Challenges"], ["plans", "Planned sessions"], ["polls", "Polls"]];
 
-let S = null, older = [], olderMonth = null, tab = "feed";
+let S = null, older = [], olderMonth = null, tab = "camera", who = null;
+const has = (f) => !((S && S.cfg.off) || []).includes(f);
 
+// Small things remembered on this phone. Never throws, even in private browsing.
+const store = {
+  get(k, d = null) { try { const v = localStorage.getItem("ss_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("ss_" + k, JSON.stringify(v)); } catch { /* full or blocked */ } },
+  del(k) { try { localStorage.removeItem("ss_" + k); } catch { /* blocked */ } },
+};
 // Appearance: follow the phone (default), or always light or dark. Remembered on this device.
 const getTheme = () => { try { return localStorage.getItem("ss_theme") || "system"; } catch { return "system"; } };
 function applyTheme(t) {
@@ -37,12 +51,6 @@ function applyTheme(t) {
 }
 applyTheme(getTheme());
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(getTheme()));
-// Small things remembered on this phone. Never throws, even in private browsing.
-const store = {
-  get(k, d = null) { try { const v = localStorage.getItem("ss_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem("ss_" + k, JSON.stringify(v)); } catch { /* full or blocked */ } },
-  del(k) { try { localStorage.removeItem("ss_" + k); } catch { /* blocked */ } },
-};
 
 /* ---------- api ---------- */
 class Offline extends Error {} // no answer from the server: no signal, or it's briefly down
@@ -66,17 +74,30 @@ async function api(path, opts = {}) {
 }
 let online = true;
 function setOnline(v) { if (v === online) return; online = v; if (S) render(); }
-function signedOut() { S = null; etag = null; store.del("state"); older = []; olderMonth = null; adminUsers = invites = null; closeLayers(); if (window.caches) caches.delete("ss-photos").catch(() => {}); if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {}); renderLogin(); }
+function signedOut() {
+  S = null; etag = null; store.del("state"); older = []; olderMonth = null; adminUsers = invites = null; draft = null; stopCamera(); closeLayers();
+  if (window.caches) caches.delete("ss-photos").catch(() => {});
+  if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+  renderWelcome();
+}
 const buzz = (ms = 12) => { if (navigator.vibrate) navigator.vibrate(ms); };
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2600); }
-async function act(btn, fn, okMsg) {
+function toast(title, body = "") {
+  const t = $("#toasts");
+  t.innerHTML = `<div class="toast" role="status"><span class="appic">${I.flame.replace("#FF6A2C", "#fff")}</span><span class="sp"><b>${esc(title)}</b>${body ? `<div>${esc(body)}</div>` : ""}</span></div>`;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.innerHTML = ""; }, body ? 4200 : 2800);
+}
+async function act(btn, fn, ...ok) {
   if (btn) btn.disabled = true;
-  try { await fn(); if (okMsg) toast(okMsg); await load(); } catch (e) { toast(e.message); } finally { if (btn) btn.disabled = false; }
+  try { await fn(); if (ok[0]) toast(...ok); await load(); } catch (e) { toast(e.message); } finally { if (btn) btn.disabled = false; }
 }
 
 /* ---------- helpers ---------- */
-const member = (u) => S.members.find((m) => m.username === u) || { username: u, name: u, color: "#888" };
-const nameOf = (u) => (u === S.me.username ? "You" : member(u).name);
+const me = () => S.me.username;
+const group = () => S.cfg.groupName;
+const isAdmin = () => S.me.role === "admin", isMod = () => isAdmin() || S.me.role === "co";
+const member = (u) => S.members.find((m) => m.username === u) || { username: u, name: u || "Someone", color: "#8E8782" };
+const nameOf = (u) => (u === me() ? "You" : member(u).name);
+const listNames = (us) => us.length < 2 ? us.map(nameOf).join("") : us.slice(0, -1).map(nameOf).join(", ") + " and " + (us[us.length - 1] === me() ? "you" : nameOf(us[us.length - 1]));
 // PBs are typed as text ("Bench 95kg"). Weights in them are shown in each person's chosen units.
 const units = () => (S.me && S.me.units) || "kg";
 const pbText = (t) => String(t || "").replace(/(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|lbs?|pounds?)\b/gi, (all, n, u) => {
@@ -86,71 +107,103 @@ const pbText = (t) => String(t || "").replace(/(\d+(?:\.\d+)?)\s*(kgs?|kilos?|ki
   return (isKg ? Math.round(v) : Math.round(v * 2) / 2) + want;
 });
 const avatarUrl = (u, v) => `/api/avatar/${encodeURIComponent(u)}?v=${encodeURIComponent(v)}`;
-const avatar = (u, s = "") => { const m = member(u); return `<span class="av ${s} ${m.avatar ? "pic" : ""}" style="background-color:${esc(m.color || "#888")}${m.avatar ? `;background-image:url('${avatarUrl(u, m.avatar)}')` : ""}" aria-hidden="true">${m.avatar ? "" : esc((m.name || u)[0].toUpperCase())}</span>`; };
+const avBg = (m) => `background:${esc(m.color || "#8E8782")}${m.avatar ? ` url('${avatarUrl(m.username, m.avatar)}') center/cover` : ""}`;
+const av = (u, cls = "", px = 0) => { const m = member(u); return `<span class="av ${cls}" style="${avBg(m)}${px ? `;width:${px}px;height:${px}px;font-size:${px * 0.38}px` : ""}" aria-hidden="true">${m.avatar ? "" : esc((m.name || u || "?")[0].toUpperCase())}</span>`; };
 const addDays = (s, n) => { const d = new Date(s + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const dayLabel = (s) => s === S.today ? "Today" : s === addDays(S.today, -1) ? "Yesterday" : s === addDays(S.today, 1) ? "Tomorrow"
-  : new Date(s + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
-const ago = (t) => { const m = Math.round((Date.now() - t) / 60e3); return m < 1 ? "now" : m < 60 ? m + "m" : m < 1440 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d"; };
+const fmt = (s, o) => new Date(s + "T12:00:00Z").toLocaleDateString("en-GB", { ...o, timeZone: "UTC" });
+const dayLabel = (s) => s === S.today ? "Today" : s === addDays(S.today, -1) ? "Yesterday" : s === addDays(S.today, 1) ? "Tomorrow" : fmt(s, { weekday: "short", day: "numeric", month: "short" });
+const ago = (t) => { const m = Math.round((Date.now() - t) / 60e3); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + "h ago" : Math.round(m / 1440) + "d ago"; };
+const clock = (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
 const others = (u) => S.members.filter((m) => m.username !== u).length;
 const majority = (n) => (n > 0 ? Math.floor(n / 2) + 1 : 0);
-const needFor = (kind, owner) => kind === "h" ? majority(others(owner)) : Math.min(S.cfg.need, others(owner));
+const needFor = (kind, owner) => (kind === "h" ? majority(others(owner)) : Math.min(S.cfg.need, others(owner)));
 const weekStart = (s) => { const d = new Date(s + "T12:00:00Z"); return addDays(s, -((d.getUTCDay() + 6) % 7)); };
 const allWorkouts = () => [...S.workouts, ...older];
+// the clock in the UK, where days start and end
+const ukParts = () => { const [h, m] = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/London" }).split(":").map(Number); return h * 60 + m; };
+const hoursLeft = () => Math.max(1, Math.ceil((1440 - ukParts()) / 60)), dayLeftPct = () => ((1440 - ukParts()) / 1440) * 100;
+
 // Streak sums are worked out once per person per refresh, then reused all over the screen.
 let memo = new Map(), memoFor = null;
 function once(key, fn) { if (memoFor !== S.days) { memo = new Map(); memoFor = S.days; } if (!memo.has(key)) memo.set(key, fn()); return memo.get(key); }
+const changed = () => { memoFor = null; }; // call after editing S in place
 const offOf = (u) => S.holidays.filter((h) => h.user === u);
 // Days that hold someone's streak: approved posts, plus earlier posts still waiting for votes.
 const heldDays = (u) => once("held/" + u, () => withPending(S.days[u] || {}, S.workouts.filter((w) => w.user === u), S.today));
 const streakOn = (u, day) => once(`on/${u}/${day}`, () => streak(heldDays(u), offOf(u), day, S.cfg.restDays).current);
+const runsOf = (u) => once("runs/" + u, () => runs(heldDays(u), offOf(u), S.today, S.cfg.restDays));
+const totalOf = (u) => once("total/" + u, () => Object.values(S.days[u] || {}).filter((n) => n > 0).length);
+const monthOf = (u) => daysIn(S.days[u], S.today.slice(0, 7) + "-01", S.today);
+const freezeOf = (u) => once("fz/" + u, () => freezes(S.days[u] || {}, offOf(u), S.cfg.freezeEvery || 14));
+// Today for one person. day: g trained, p waiting for a yes, q flagged, f frozen, h time off, r resting, n nothing yet
 const status = (u) => once("status/" + u, () => {
-  const s = streak(heldDays(u), offOf(u), S.today, S.cfg.restDays);
-  const off = S.holidays.some((h) => h.user === u && h.status === "approved" && h.from <= S.today && h.to >= S.today);
-  const pending = S.workouts.some((w) => w.user === u && w.date === S.today && w.status === "pending") || (u === S.me.username && queue.some((q) => q.body.date === S.today && !q.error));
-  const atRisk = s.current > 0 && !s.todayDone && !pending && !off && s.restLeft === 0;
-  return { ...s, off, pending, atRisk, state: s.todayDone ? "done" : pending ? "pending" : off ? "off" : atRisk ? "risk" : "todo" };
+  const s = streak(heldDays(u), offOf(u), S.today, S.cfg.restDays), mine = S.workouts.filter((w) => w.user === u && w.date === S.today);
+  const cover = offOf(u).filter((h) => h.status === "approved" && h.from <= S.today && h.to >= S.today);
+  const pending = mine.some((w) => w.status === "pending") || (u === me() && queue.some((q) => q.body.date === S.today && !q.error));
+  const flagged = s.todayDone && mine.length > 0 && mine.filter((w) => w.status === "approved").every((w) => flagOpen(w));
+  const resting = member(u).rest === S.today && s.restLeft > 0;
+  const day = flagged ? "q" : s.todayDone ? "g" : pending ? "p" : cover.some((h) => h.kind === "freeze") ? "f" : cover.length ? "h" : resting ? "r" : "n";
+  return { ...s, day, restLeft: Math.max(0, s.restLeft - (day === "r" ? 1 : 0)), risk: day === "n" && s.current > 0 && s.restLeft === 0 };
 });
-const changed = () => { memoFor = null; }; // call after editing S in place
 const needsMyVote = () => [
-  ...S.workouts.filter((w) => w.status === "pending" && w.user !== S.me.username && !(w.votes || {})[S.me.username]).map((w) => ["w", w]),
-  ...S.holidays.filter((h) => h.status === "pending" && h.user !== S.me.username && !(h.votes || {})[S.me.username] && Date.now() - h.created < 48 * 3600e3).map((h) => ["h", h]),
+  ...S.workouts.filter((w) => w.status === "pending" && w.user !== me() && !(w.votes || {})[me()]).map((w) => ["w", w]),
+  ...S.holidays.filter((h) => h.status === "pending" && h.user !== me() && !(h.votes || {})[me()] && Date.now() - h.created < 48 * 3600e3).map((h) => ["h", h]),
 ];
-const ukTime = () => new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
-const started = (e) => e.date < S.today || (e.date === S.today && (!!e.attended || (!!e.time && e.time <= ukTime())));
-const openPlans = () => S.events.filter((e) => !started(e) && !(e.responses || {})[S.me.username]).length;
+const canCheck = (w) => flagOpen(w) && w.user !== me() && w.flag.by !== me() && (w.tags || {})[me()] !== "yes";
+const started = (e) => e.date < S.today || (e.date === S.today && (!!e.attended || (!!e.time && e.time <= clock(Date.now()))));
+const openPlans = () => (has("plans") ? S.events.filter((e) => !started(e) && !(e.responses || {})[me()]).length : 0) + (has("polls") ? S.polls.filter((p) => !p.closed && Date.now() < p.closes && !(me() in p.votes)).length : 0);
 const closesIn = (h) => { const left = h.created + 48 * 3600e3 - Date.now(); return left <= 0 ? "Voting closed" : left < 3600e3 ? `${Math.ceil(left / 60e3)}m left to vote` : `${Math.floor(left / 3600e3)}h left to vote`; };
+// posts from friends you haven't marked as seen float to the top of the feed
+const seenBase = store.get("seenFrom") || (store.set("seenFrom", Date.now() - 864e5), Date.now() - 864e5);
+const isSeen = (w) => w.user === me() || w.created < seenBase || (store.get("seenPosts", [])).includes(w.id);
+const markSeen = (id) => { const l = store.get("seenPosts", []); if (!l.includes(id)) store.set("seenPosts", [...l, id].slice(-400)); };
 
 /* ---------- load and route ---------- */
 let etag = null, loadNo = 0, edits = 0;
 const ukToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 async function load() {
-  const no = ++loadNo, at = edits;
+  const no = ++loadNo, was = edits;
   const r = await api("state", { raw: true, headers: etag ? { "if-none-match": etag } : {} });
-  if (no !== loadNo || at !== edits) return; // something newer happened while this was on its way
+  if (no !== loadNo || was !== edits) return; // something newer happened while this was on its way
   if (r.same && S) { flush(); return; }
   S = r.data; etag = r.etag; changed(); store.set("state", S);
   render(); celebrate(); flush();
 }
 const refresh = () => load().catch(() => {});
-const TABS = ["feed", "streaks", "plans", "me", "timeoff", "rules", "admin"];
-function go(t) { if (t === "streaks") board = "now"; if (location.hash !== "#" + t) location.hash = t; else route(); }
+const MAIN = ["feed", "plans", "camera", "streaks", "me"];
+const SUB = ["post", "timeoff", "rules", "admin", "settings", "edit", "user"];
+let trail = [];
+function go(h) { if (location.hash !== "#" + h) location.hash = h; else route(); }
+const back = () => { if (trail.length > 1) history.back(); else go("me"); };
 function route() {
-  const h = (location.hash || "#feed").slice(1);
   if (!S) return;
+  const h = (location.hash || "#camera").slice(1), was = tab;
   closeLayers();
-  if (h === "log") { history.replaceState(null, "", "#" + tab); openCamera(); return; }
-  const p = /^post\/([wm])\/([\w-]+)$/.exec(h); // from a notification: open that post
-  if (p) { history.replaceState(null, "", "#feed"); tab = "feed"; render(); openPost(p[2], p[1]); return; }
-  if (h.startsWith("join/")) history.replaceState(null, "", "#feed");
-  tab = TABS.includes(h) ? h : "feed"; feedShown = PAGE;
+  const p = /^post\/([wm])\/([\w-]+)$/.exec(h), u = /^u\/([\w.-]+)$/.exec(h);
+  if (p) { history.replaceState(null, "", "#feed"); tab = "feed"; render(); openPost(p[2], p[1]); return; } // from a notification
+  if (h.startsWith("join/")) history.replaceState(null, "", "#camera");
+  if (u) { tab = "user"; who = u[1]; } else tab = h === "log" ? "camera" : [...MAIN, ...SUB].includes(h) ? h : "camera";
+  if (tab === "post" && !draft) { tab = "camera"; history.replaceState(null, "", "#camera"); }
+  if (tab === "admin" && !isMod()) tab = "me";
+  if (MAIN.includes(tab)) trail = [h]; else if (trail[trail.length - 2] === h) trail.pop(); else if (trail[trail.length - 1] !== h) trail.push(h);
+  if (tab === "streaks" && was !== "streaks") board = "now";
+  if (tab !== "camera") stopCamera(); else if (was !== "camera" && !draft) { cam.step = 1; cam.first = null; }
+  feedShown = PAGE;
   render(); window.scrollTo(0, 0);
+  if (tab === "camera" && !cam.on && store.get("camok")) startCamera();
+  const a = MAIN.indexOf(was), b = MAIN.indexOf(tab);
+  if (a > -1 && b > -1 && a !== b) slide(b > a ? "slideR" : "slideL");
 }
 addEventListener("hashchange", route);
 const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.nodeName); };
 const idle = () => !document.hidden && S && !topLayer() && !typing();
-document.addEventListener("visibilitychange", () => { if (!document.hidden && S && !topLayer()) refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return stopCamera();
+  if (S && tab === "camera" && store.get("camok") && !topLayer()) startCamera();
+  if (S && !topLayer()) refresh();
+});
 addEventListener("online", () => { if (S) refresh(); });
-setInterval(() => { if (idle()) refresh(); else if (S && !document.hidden) flush(); }, 60e3);
+setInterval(() => { if (idle()) refresh(); else if (S && !document.hidden) flush(); if (S) paintDock(); }, 60e3);
 
 /* ---------- posts waiting to send ---------- */
 let queue = [], sending = false;
@@ -160,210 +213,206 @@ async function flush() {
   try {
     for (const q of queue.filter((x) => !x.error)) {
       try {
-        const r = await api("workouts", { body: { ...q.body, cid: q.cid }, wait: 60e3 });
+        const r = await api("workouts", { body: { ...q.body, cid: q.cid }, wait: 60e3 }), w = r.workout;
         await outbox.remove(q.cid); queue = queue.filter((x) => x !== q);
-        if (!S.workouts.some((w) => w.id === r.workout.id)) S.workouts.unshift(r.workout);
-        if (r.workout.status === "approved") S.days[S.me.username] = { ...S.days[S.me.username], [r.workout.date]: ((S.days[S.me.username] || {})[r.workout.date] || 0) + 1 };
+        if (!S.workouts.some((x) => x.id === w.id)) S.workouts.unshift(w);
+        if (w.status === "approved") S.days[me()] = { ...S.days[me()], [w.date]: ((S.days[me()] || {})[w.date] || 0) + 1 };
         edits++; changed(); render();
-        if (q.quiet) toast(r.workout.status === "approved" ? "Posted 🔥" : "Posted. Waiting for the squad"); else posted(r.workout);
+        if (q.quiet) toast("Posted!", w.status === "approved" ? "It counts already." : "Waiting for a yes from the group."); else posted(w);
         refresh();
       } catch (e) {
-        if (e instanceof Offline) { if (!q.quiet) { q.quiet = true; toast("Saved. It'll post when you've got signal"); } break; }
+        if (e instanceof Offline) { if (!q.quiet) { q.quiet = true; toast("Saved on your phone", "It'll post by itself when you've got signal."); } break; }
         if (!S) return;
-        q.error = e.message; await outbox.put(q); changed(); render(); toast(e.message); // the server said no: keep the photo so they can see why
+        q.error = e.message; await outbox.put(q); changed(); render(); toast("Couldn't post that", e.message); // the server said no: keep the photo so they can see why
       }
     }
   } finally { sending = false; }
 }
-const queueCard = (q) => `<article class="card outq ${q.error ? "bad" : ""}" data-key="q-${q.cid}"><img src="${q.body.small || q.body.photo}" alt="">
-  <div><b>${q.error ? "Couldn't post this" : online ? "Posting…" : "Waiting for signal"}</b><p class="mute small">${q.error ? esc(q.error) : online ? esc(q.body.activity || "Workout") : "Saved on your phone. It'll post by itself."}</p></div>
-  ${q.error ? `<button class="iconbtn" data-x="dropQueued" data-id="${q.cid}" aria-label="Delete this unsent post">${ic("trash-2")}</button>` : ""}</article>`;
+const queueCard = (q) => `<article class="card row outq" data-key="q-${q.cid}"><img src="${q.body.small || q.body.photo}" alt="">
+  <div class="sp"><b>${q.error ? "Couldn't post this" : online ? "Posting…" : "Waiting for signal"}</b><div class="sub small">${q.error ? esc(q.error) : online ? esc(q.body.activity || "Workout") : "Saved on your phone. It'll post by itself."}</div></div>
+  ${q.error ? `<button class="iconbtn flat" data-a="dropQueued" data-v="${q.cid}" aria-label="Delete this unsent post">${ic("trash-2")}</button>` : ""}</article>`;
 
 /* ---------- shell ---------- */
+const live = new Set(); // open sheets that redraw themselves after each refresh
 function render() {
   if (!S) return;
   const today = ukToday(); if (today > S.today) { S.today = today; changed(); } // the day has turned over since the last refresh
-  const st = status(S.me.username), votes = needsMyVote().length, plans = openPlans(), news = activity().filter((x) => x.at > lastSeen()).length;
-  const tb = (id, label, icon, badge, also = []) => `<button class="tab" data-go="${id}" aria-label="${label}${badge ? `, ${badge} waiting for you` : ""}" ${tab === id || also.includes(tab) ? 'aria-current="page"' : ""}>${ic(icon)}${badge ? `<span class="dot">${badge}</span>` : ""}</button>`;
-  morph(app, `
-  <header class="top"><div class="wrap">
-    <span class="grp">${esc(S.cfg.groupName)}</span>
-    <button class="bell" data-x="activity" aria-label="Activity${news ? `, ${news} new` : ""}">${ic("bell")}${news ? `<span class="pip"></span>` : ""}</button>
-    <button class="mystreak ${st.current ? "" : "cold"} ${st.atRisk ? "risk" : ""}" data-go="streaks" aria-label="Your streak: ${st.current} days">${ic("flame")}<b>${st.current}</b></button>
-  </div>${online ? "" : `<p class="offbar">${ic("wifi-off")}No connection. Showing what was last loaded.</p>`}</header>
-  <main class="wrap" id="main" data-key="tab-${tab}">${VIEWS[tab]()}</main>
-  <nav class="tabs" aria-label="Main"><div class="wrap">
-    ${tb("feed", "Feed", "house", votes)}${tb("streaks", "Streaks", "trophy", 0, ["rules"])}
-    <div><button class="shutter ${st.todayDone ? "done" : ""}" data-cam aria-label="${st.todayDone ? "Done for today. Take another photo" : "Take a workout photo"}">${ic(st.todayDone ? "check" : "camera")}</button></div>
-    ${tb("plans", "Plans", "calendar-days", plans)}${tb("me", "Me", "user-round", 0, ["timeoff", "admin"])}
-  </div></nav>`);
-  if (navigator.setAppBadge) (votes + plans ? navigator.setAppBadge(votes + plans) : navigator.clearAppBadge()).catch(() => {});
-  watchEnd();
+  const pills = $$(".seg", app).map((s) => { const o = $("button.on", s); return o && [o.offsetLeft, o.offsetTop, o.offsetWidth, o.offsetHeight]; }), before = render.last;
+  const cls = tab === "camera" ? "camwrap" : "scr" + (SUB.includes(tab) ? " nonav" : "");
+  morph(app, `<div class="${cls}" data-key="page-${tab}${tab === "user" ? "-" + esc(who) : ""}">${online || tab === "camera" ? "" : `<p class="offpill">${ic("wifi-off", 15)} No connection. Showing what was last loaded.</p>`}${VIEWS[tab]()}</div>`);
+  if (before === tab) glide(pills); render.last = tab;
+  paintDock(); watchEnd(); ringTilt(); magnet();
+  const n = needsMyVote().length + openPlans();
+  if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   for (const paint of live) paint();
 }
-const live = new Set(); // open sheets that redraw themselves after each refresh (a profile or a post)
+// Anything waiting for you: votes, flags to check, tags to confirm, friends about to lose a streak, or news.
+const waiting = () => needsMyVote().length + S.workouts.filter((w) => canCheck(w) || (w.tags || {})[me()] === "pending").length + activity().filter((x) => x.at > lastSeen()).length;
 
-// One listener for every button in the app: the data- attribute says what it does.
-const ACTIONS = {
-  go: (b) => go(b.dataset.go), cam: () => openCamera(), photo: (b) => viewPhoto(b.dataset.photo), vote, del, ev: evAction,
-  who: (b) => { const at = b.closest("[data-self]"); if (!at || at.dataset.self !== b.dataset.who) openFriend(b.dataset.who); },
-  story: (b) => openStory(b.dataset.story),
-  tagok: (b) => { const [id, y] = b.dataset.tagok.split("|"); act(b, () => api(`workouts/${id}/tag`, { body: { yes: y === "1" } }), y === "1" ? "Counted for your streak too 🔥" : "Removed"); },
-  att: (b) => openAttendance(b.dataset.att), pollv: pollVote, react,
-  whoReacted: (b) => openReactions(...b.dataset.whoReacted.split("|")), comments: (b) => openComments(...b.dataset.comments.split("|")),
-  nudge: (b) => act(b, () => api("nudge/" + b.dataset.nudge, { body: {} }), "Nudge sent 👊"),
-  post: (b) => openPost(...b.dataset.post.split("|").reverse()), x: (b) => EXTRA[b.dataset.x](b),
-};
-const HOOKS = Object.keys(ACTIONS), HOOKSEL = HOOKS.map((k) => `[data-${k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())}]`).join(",");
+/* ---------- the bottom bar ---------- */
+const PAGES = { feed: ["Feed", "feed"], plans: ["Plans", null], camera: ["Camera", "cam"], streaks: ["Streaks", "trophy"] };
+const pageIcon = (p) => (PAGES[p][1] ? at(PAGES[p][1], 20) : ic("calendar-days", 20));
+let dockOpen = false, dockTimer = null, chase = 0;
+function buildDock() {
+  const d = document.createElement("nav"); d.className = "dock"; d.id = "dock"; d.setAttribute("aria-label", "Pages");
+  d.innerHTML = `<span class="bub" aria-hidden="true"></span><button class="ptitle" data-a="dock" aria-label="Show pages"><span class="pi"></span></button>
+    <button class="dlogo" data-a="dock" aria-label="Show pages">${WORDMARK}<span class="dstkw"><svg class="dring" viewBox="0 0 60 30" aria-hidden="true"><rect class="trk" x="1.5" y="1.5" width="57" height="27" rx="13.5" pathLength="100"/><rect class="arc" x="1.5" y="1.5" width="57" height="27" rx="13.5" pathLength="100"/></svg><span class="dstk"></span></span></button>
+    <div class="dots icons">${Object.keys(PAGES).map((p) => `<button data-a="page" data-v="${p}" aria-label="${PAGES[p][0]}">${pageIcon(p)}<i class="dot"></i></button>`).join("")}</div>
+    <button class="fpro2" data-a="page" data-v="me" aria-label="You"><span class="avw"></span></button>`;
+  $("#shell").append(d); return d;
+}
+function paintDock() {
+  const d = $("#dock") || buildDock(), main = MAIN.includes(tab); d.hidden = !S || !main;
+  if (d.hidden) { shownTab = null; return; }
+  const s = status(me()), done = s.day !== "n", wait = waiting(), badge = { feed: needsMyVote().length, plans: openPlans() };
+  d.classList.toggle("open", dockOpen || tab === "me"); d.classList.toggle("onpro", tab === "me");
+  $(".pi", d).innerHTML = PAGES[tab] ? pageIcon(tab) : "";
+  $(".dstkw", d).className = "dstkw " + (done ? "done" : "todo"); $(".arc", d).style.strokeDasharray = `${done ? 100 : dayLeftPct().toFixed(1)} 100`;
+  $(".dstk", d).innerHTML = s.current + I.flame; $(".dlogo", d).setAttribute("aria-label", `Your streak: ${plural(s.current, "day")}. Show pages`);
+  morph($(".avw", d), av(me(), "", 44) + (wait ? '<i class="dot avdot"></i>' : ""));
+  for (const b of $$(".dots button", d)) { const on = b.dataset.v === tab; b.classList.toggle("on", on); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); $(".dot", b).hidden = !badge[b.dataset.v]; }
+  for (const b of $$(".dots button", d)) b.tabIndex = d.classList.contains("open") ? 0 : -1;
+  if (shownTab === null) placeBubble(true); else follow(shownTab === tab ? 60 : 620);
+  shownTab = tab;
+}
+let shownTab = null;
+// The orange bubble slides behind whichever icon is current.
+function placeBubble(now) {
+  const d = $("#dock"), b = $(".bub", d), t = tab === "me" ? $(".fpro2 .av", d) : d.classList.contains("open") ? $(`.dots button[data-v="${tab}"]`, d) : $(".pi", d);
+  if (!t || d.hidden) return;
+  const r = t.getBoundingClientRect(), q = d.getBoundingClientRect(), pro = tab === "me", size = pro ? r.width + 8 : 42;
+  if (now) b.style.transition = "none";
+  Object.assign(b.style, { left: r.left - q.left - 1 + (r.width - size) / 2 + "px", top: r.top - q.top - 1 + (r.height - size) / 2 + "px", width: size + "px", height: size + "px" });
+  if (now) { void b.offsetWidth; b.style.transition = ""; }
+}
+function follow(ms) { cancelAnimationFrame(chase); const end = performance.now() + ms; const step = () => { placeBubble(); if (performance.now() < end) chase = requestAnimationFrame(step); }; step(); }
+function openDock(ms = 4000) { dockOpen = true; paintDock(); follow(560); clearTimeout(dockTimer); dockTimer = setTimeout(() => { dockOpen = false; if (S) { paintDock(); follow(560); } }, ms); }
+addEventListener("resize", () => { if (S) placeBubble(true); });
+
+/* ---------- small movements ---------- */
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+function slide(cls) { app.classList.remove("slideR", "slideL"); void app.offsetWidth; app.classList.add(cls); clearTimeout(slide.t); slide.t = setTimeout(() => app.classList.remove("slideR", "slideL"), 380); openDock(1800); }
+// the white pill on a row of options glides to the new choice
+function glide(was) {
+  $$(".seg", app).forEach((s, i) => {
+    const o = was[i], n = $("button.on", s); if (!o || !n || calm.matches || (o[0] === n.offsetLeft && o[2] === n.offsetWidth)) return;
+    $(".gpill", s)?.remove(); s.classList.add("gliding");
+    const g = document.createElement("i"); g.className = "gpill"; g.style.cssText = `left:${o[0]}px;top:${o[1]}px;width:${o[2]}px;height:${o[3]}px`; s.append(g);
+    requestAnimationFrame(() => requestAnimationFrame(() => { g.style.left = n.offsetLeft + "px"; g.style.width = n.offsetWidth + "px"; g.style.top = n.offsetTop + "px"; }));
+    setTimeout(() => { g.remove(); s.classList.remove("gliding"); }, 420);
+  });
+}
+// faces lean a little as you flick through them
+function ringTilt() {
+  const r = $(".rings", app); if (!r || r.tilt || calm.matches) return; r.tilt = true;
+  let x = r.scrollLeft, t = performance.now(), v = 0, raf = 0;
+  const step = () => { v *= 0.86; const still = Math.abs(v) < 0.01; r.style.setProperty("--tilt", still ? "0deg" : Math.max(-14, Math.min(14, v * -9)).toFixed(2) + "deg"); raf = still ? 0 : requestAnimationFrame(step); };
+  r.addEventListener("scroll", () => { const n = performance.now(); v = v * 0.5 + ((r.scrollLeft - x) / Math.max(1, n - t)) * 0.5; x = r.scrollLeft; t = n; if (!raf) raf = requestAnimationFrame(step); }, { passive: true });
+}
+// the shutter leans towards your thumb
+function magnet() {
+  const b = $(".shutter", app); if (!b || b.mag || calm.matches) return; b.mag = true;
+  const off = () => { b.style.transform = ""; b.classList.remove("mag"); };
+  const on = (e) => { const r = b.getBoundingClientRect(), dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2, d = Math.hypot(dx, dy); if (d > 110) return off(); const k = (1 - d / 110) * 0.38; b.style.transform = `translate(${dx * k}px,${dy * k}px) scale(${1 + (1 - d / 110) * 0.06})`; b.classList.add("mag"); };
+  for (const t of ["pointermove", "pointerdown"]) b.parentElement.addEventListener(t, on);
+  for (const t of ["pointerup", "pointerleave", "pointercancel"]) b.parentElement.addEventListener(t, off);
+}
+
+/* ---------- swiping between pages, and between leaderboards ---------- */
+let sw = null;
+app.addEventListener("touchstart", (e) => {
+  const t = e.touches[0]; sw = null;
+  if (e.touches.length !== 1 || !S || !MAIN.includes(tab) || topLayer() || e.target.closest(".rings,input,textarea,.seg,.types,.heat")) return;
+  sw = { x: t.clientX, y: t.clientY, at: Date.now(), dx: 0, lock: null, board: !!e.target.closest(".rswipe") };
+}, { passive: true });
+app.addEventListener("touchmove", (e) => {
+  if (!sw) return;
+  const t = e.touches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+  if (!sw.lock && Math.max(Math.abs(dx), Math.abs(dy)) > 8) sw.lock = Math.abs(dx) > Math.abs(dy) * 1.3 ? "x" : "y";
+  if (sw.lock !== "x") return;
+  const ks = Object.keys(BOARDS), k = ks.indexOf(board) + (dx < 0 ? 1 : -1); sw.inner = sw.board && k >= 0 && k < ks.length;
+  const i = MAIN.indexOf(tab) + (dx < 0 ? 1 : -1), edge = !sw.inner && (i < 0 || i >= MAIN.length);
+  sw.dx = dx; drag(sw.inner ? $(".rswipe", app) : app.firstElementChild, edge ? dx * 0.25 : dx);
+}, { passive: true });
+for (const type of ["touchend", "touchcancel"]) app.addEventListener(type, () => {
+  const s = sw; sw = null; if (!s || s.lock !== "x") return;
+  const el = s.inner ? $(".rswipe", app) : app.firstElementChild, dir = s.dx < 0 ? 1 : -1, fast = Math.abs(s.dx) / Math.max(1, Date.now() - s.at) > 0.45;
+  const far = Math.abs(s.dx) > (s.inner ? 70 : innerWidth * 0.28) || (fast && Math.abs(s.dx) > 30);
+  if (type === "touchend" && far && s.inner) { drag(el, 0); return setBoard(Object.keys(BOARDS)[Object.keys(BOARDS).indexOf(board) + dir]); }
+  const next = MAIN[MAIN.indexOf(tab) + dir];
+  if (type === "touchcancel" || !far || !next) return drag(el, 0, true);
+  drag(el, 0); go(next);
+}, { passive: true });
+function drag(el, x, ease) { if (!el) return; el.style.transition = ease ? "transform .26s cubic-bezier(.2,.8,.2,1),opacity .26s" : "none"; el.style.transform = x ? `translateX(${x}px)` : ""; el.style.opacity = x ? String(1 - Math.min(0.35, (Math.abs(x) / innerWidth) * 0.5)) : ""; }
+
+/* ---------- one listener for every button: data-a says what it does, data-v to what ---------- */
 document.addEventListener("click", (e) => {
-  const b = e.target.closest && e.target.closest(HOOKSEL);
-  if (b && b.nodeName !== "SELECT" && S) ACTIONS[HOOKS.find((k) => k in b.dataset)](b);
+  const b = e.target.closest && e.target.closest("[data-a]"); if (!b || b.disabled || b.dataset.held) { if (b) delete b.dataset.held; return; }
+  const f = A[b.dataset.a]; if (f && (S || OPEN.includes(b.dataset.a))) f(b.dataset.v, b, e);
 });
-document.addEventListener("change", (e) => { if (e.target.matches("select[data-x]")) EXTRA[e.target.dataset.x](e.target); });
-// press and hold 🔥 to pick another reaction
-let hold = null;
-document.addEventListener("pointerdown", (e) => { const b = e.target.closest("[data-react]"); if (b) delete b.dataset.held; if (b) hold = setTimeout(() => { b.dataset.held = "1"; buzz(20); openReactions(...b.dataset.react.split("|")); }, 450); });
-for (const ev of ["pointerup", "pointercancel", "scroll"]) document.addEventListener(ev, () => clearTimeout(hold), true);
-document.addEventListener("contextmenu", (e) => { if (e.target.closest("[data-react]")) e.preventDefault(); });
+document.addEventListener("submit", (e) => { e.preventDefault(); const f = FORMS[e.target.dataset.form]; if (f) f(e.target); });
+document.addEventListener("input", (e) => { if (e.target.id === "fsq") { feedQuery = e.target.value; render(); } });
+// Press and hold: a reaction shows who reacted; the red and orange admin buttons need a hold so they can't be tapped by accident.
+let held = null;
+document.addEventListener("pointerdown", (e) => {
+  const r = e.target.closest("[data-a=react]"), h = e.target.closest("[data-hold]");
+  if (r) { const v = r.dataset.v; held = { t: setTimeout(() => { r.dataset.held = "1"; buzz(20); openReactions(...v.split("|")); setTimeout(() => delete r.dataset.held, 600); }, 450) }; }
+  if (h) { h.classList.add("holding"); buzz(8); held = { b: h, t: setTimeout(() => { held = null; h.classList.remove("holding"); h.classList.add("done"); buzz([10, 40, 20]); setTimeout(() => { h.classList.remove("done"); A[h.dataset.hold](h.dataset.v, h); }, 180); }, 1200) }; }
+});
+const letGo = () => { if (held) { clearTimeout(held.t); if (held.b) held.b.classList.remove("holding"); held = null; } };
+for (const ev of ["pointerup", "pointercancel", "scroll"]) document.addEventListener(ev, letGo, true);
+document.addEventListener("contextmenu", (e) => { if (e.target.closest("[data-hold],[data-a=react]")) e.preventDefault(); });
+// the same admin buttons with a keyboard or screen reader: ask instead of holding
+document.addEventListener("keydown", async (e) => { const h = e.target.closest && e.target.closest("[data-hold]"); if (!h || (e.key !== "Enter" && e.key !== " ")) return; e.preventDefault(); if (await ask({ title: h.innerText.replace(/^Hold to /, "").replace(/^./, (c) => c.toUpperCase()) + "?", ok: "Yes", danger: true })) A[h.dataset.hold](h.dataset.v, h); });
+
+const VIEWS = {}, A = {}, FORMS = {};
+const OPEN = ["authtab", "forgot"]; // buttons that work before you've logged in
+A.page = (v) => { if (v === tab) return v === "me" ? openAlerts() : openDock(); if (v !== tab) go(v); };
+A.dock = () => { if (dockOpen) { dockOpen = false; paintDock(); follow(560); } else openDock(); };
+A.go = (v) => go(v);
+A.back = back;
+A.user = (v) => { if (v && !(tab === "user" && who === v && !topLayer())) go("u/" + v); };
+
+/* ---------- people ---------- */
+// Every badge with how far someone has got. Streak badges count how many separate streaks reached them.
+const badgesOf = (u) => once("badges/" + u, () => Object.entries(BADGES).map(([id, b]) => {
+  const got = (S.badges[u] || {})[id], goal = b.streak || b.total || 1, haveN = b.streak ? status(u).best : b.total ? totalOf(u) : id === "first" ? Math.min(1, totalOf(u)) : 0;
+  const earned = haveN >= goal || !!got, times = b.streak ? runsOf(u).filter((r) => r.len >= goal).length : (got && got.n) || 1;
+  return { id, ...b, goal, have: Math.min(goal, haveN), earned, times: earned ? Math.max(1, times) : 0, at: got && got.at };
+}));
+const topBadge = (u) => badgesOf(u).filter((b) => b.earned && b.c === "s").pop();
+const medal = (b, small) => `<div class="medal ${b.earned ? "" : "locked"} ${small ? "sm" : ""}"><span class="bwrap">${badgeSvg(b.id, small ? 30 : 58, b.earned)}${b.times > 1 ? `<em class="x">×${b.times}</em>` : ""}</span>${small ? "" : `<b>${b.t}</b><span>${b.earned || !(b.streak || b.total) ? b.d : `${b.goal - b.have} ${b.total ? "sessions" : "days"} to go`}</span>`}</div>`;
+function badgePanel(u) {
+  const all = badgesOf(u);
+  return `<div class="row head"><h2 class="sp">Badges</h2><span class="sub small">${all.filter((b) => b.earned).length} of ${all.length}</span></div>
+  <div class="bcomp">${BADGE_GROUPS.map(([c, name]) => {
+    const l = all.filter((b) => b.c === c), got = l.filter((b) => b.earned), best = got[got.length - 1] || l[0], n = got.reduce((a, b) => a + b.times, 0);
+    return `<details class="bcat" data-key="b-${c}"><summary><span class="sumb">${badgeSvg(best.id, 42, best.earned)}</span><span class="sp"><b>${got.length ? best.t : "Not earned yet"}</b><span class="sub small">${name} · ${got.length} of ${l.length} earned${n > got.length ? ` · ${n} collected` : ""}</span></span><span class="chev" aria-hidden="true">▾</span></summary>
+      <div class="medals">${l.map((b) => medal(b)).join("")}</div></details>`;
+  }).join("")}</div>`;
+}
+// One dot per day this week, Monday to Sunday.
+function weekDots(u) {
+  const off = offOf(u), { workouts, holidays } = coveredDays(heldDays(u), off), real = S.days[u] || {}, ws = weekStart(S.today), st = status(u);
+  let used = 0, alive = streak(heldDays(u), off, addDays(ws, -1), S.cfg.restDays).current > 0;
+  return ["M", "T", "W", "T", "F", "S", "S"].map((l, i) => {
+    const d = addDays(ws, i); let c = "";
+    if (d === S.today) c = st.day === "n" ? "" : st.day;
+    else if (d > S.today) c = holidays.has(d) ? "h" : "";
+    else if (workouts.has(d)) { c = real[d] > 0 ? "g" : "p"; alive = true; }
+    else if (holidays.has(d)) c = off.some((h) => h.kind === "freeze" && h.from === d) ? "f" : "h";
+    else if (alive && used < S.cfg.restDays) { used++; c = "r"; } else { c = alive ? "x" : ""; alive = false; }
+    return `<div class="wd ${c} ${d === S.today ? "today" : ""}" role="img" aria-label="${dayLabel(d)}${c ? ": " + DAY[c][0] : ""}"><i></i><span aria-hidden="true">${l}</span></div>`;
+  }).join("");
+}
+function ring(u) {
+  const s = status(u), [label, icon] = DAY[s.day], top = has("badges") && topBadge(u);
+  return `<button class="ring s${s.day} ${s.risk ? "risk" : ""}" data-key="r-${esc(u)}" data-a="${has("stories") ? "story" : "user"}" data-v="${esc(u)}" aria-label="${esc(nameOf(u))}: ${s.current} day streak, ${s.risk ? "ends at midnight" : label.toLowerCase()}">
+    <span class="rav">${av(u)}${top ? `<span class="rbd">${badgeSvg(top.id, 22)}</span>` : ""}${icon ? `<span class="sb">${icon}</span>` : s.risk ? '<span class="sb">!</span>' : ""}</span><span class="rn">${esc(nameOf(u))}</span><span class="rd">${s.current}${at("flame", 11)}</span></button>`;
+}
 
 /* ---------- feed ---------- */
-function ring(u) {
-  const s = status(u);
-  return `<button class="story ${s.state}" data-key="s-${esc(u)}" data-story="${esc(u)}" aria-label="${esc(member(u).name)}: ${s.current} day streak, ${s.state === "done" ? "trained today" : s.state === "risk" ? "streak at risk" : s.state === "off" ? "on time off" : "not posted yet"}">
-    <span class="ring">${avatar(u)}</span><span class="nm">${esc(u === S.me.username ? "You" : member(u).name)}</span><span class="sk">${ic("flame")}${s.current}</span></button>`;
-}
-function voteBar(kind, it) {
-  const v = Object.entries(it.votes || {}), ups = v.filter(([, x]) => x.v === "up").length;
-  const mine = (it.votes || {})[S.me.username], own = it.user === S.me.username;
-  const closed = kind === "h" && Date.now() - it.created >= 48 * 3600e3;
-  const st = it.status === "approved" ? `<span class="chip ok">${ic("check")}Approved</span>` : it.status === "denied" ? `<span class="chip no">${ic("x")}${it.closed ? "Not approved, voting closed" : "Not approved"}</span>` : `<span class="chip wait">${ups}/${needFor(kind, it.user)} yes${kind === "h" ? " · " + closesIn(it) : ""}</span>`;
-  const btns = own || closed ? "" : `<div class="vb">
-    <button class="round yes ${mine && mine.v === "up" ? "on" : ""}" data-vote="${kind}|${it.id}|up" aria-label="Approve" aria-pressed="${!!(mine && mine.v === "up")}">${ic("check")}</button>
-    <button class="round no ${mine && mine.v === "down" ? "on" : ""}" data-vote="${kind}|${it.id}|down" aria-label="Deny" aria-pressed="${!!(mine && mine.v === "down")}">${ic("x")}</button></div>`;
-  const who = v.length ? `<div class="voters">${v.map(([u, x]) => `<span class="${x.v === "up" ? "y" : "n"}">${esc(nameOf(u))}${x.reason ? ": " + esc(x.reason) : ""}</span>`).join(" · ")}</div>` : "";
-  return `<div class="bar">${btns}${st}</div>${who}`;
-}
-function tagLine(w) {
-  const T = Object.entries(w.tags || {}).filter(([, v]) => v !== "no");
-  if (!T.length) return "";
-  const mine = (w.tags || {})[S.me.username];
-  return `<p class="tags">${ic("users")} with ${T.map(([u, v]) => `<b class="${v === "yes" ? "" : "unconf"}">${esc(nameOf(u))}</b>`).join(", ")}${T.some(([, v]) => v === "pending") ? ` <span class="mute small">(waiting to confirm)</span>` : ""}</p>
-    ${mine === "pending" ? `<div class="tagask"><span>Did you train together?</span><button class="btn sm pri" data-tagok="${w.id}|1">Yes, count it</button><button class="btn sm ghost" data-tagok="${w.id}|0">Not me</button></div>` : ""}`;
-}
-function post(w) {
-  const canDel = w.user === S.me.username || S.me.role === "admin";
-  return `<article class="post ${w.pb ? "pb" : ""}" data-key="w-${w.id}">
-    ${w.pb ? `<div class="pbbanner">🏆 New PB · ${esc(pbText(w.pb))}</div>` : ""}
-    <div class="ph-hd"><button class="who" data-who="${esc(w.user)}">${avatar(w.user, "s")}<b>${esc(nameOf(w.user))}</b></button><span class="mute">${dayLabel(w.date)} · ${ago(w.created)}</span>
-      ${canDel ? `<button class="iconbtn" data-del="w|${w.id}" aria-label="Delete this post">${ic("trash-2")}</button>` : ""}</div>
-    <button class="ph" data-photo="${esc(w.photo)}" aria-label="Open photo"><img src="/api/photo/${esc(w.photo)}" alt="${esc(nameOf(w.user))}'s workout photo" loading="lazy" decoding="async">
-      ${w.activity && w.activity !== "Workout" ? `<span class="tag">${ic(typeIcon(w.activity))}${esc(w.activity)}</span>` : ""}</button>
-    <div class="pb">
-      <div class="stat3"><span><small>Workout</small><b>${esc(w.activity || "Workout")}</b></span><span><small>Taken</small><b>${new Date(w.takenAt || w.created).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" })}</b></span>
-        <span><small>Streak</small><b class="fire">${ic("flame")}${w.status === "approved" ? streakOn(w.user, w.date) : "–"}</b></span></div>
-      ${w.note ? `<p class="cap"><b>${esc(nameOf(w.user))}</b> ${esc(w.note)}</p>` : ""}
-      ${tagLine(w)}
-      ${w.status === "pending" ? voteBar("w", w) : `<p class="vstate ${w.status}">${w.status === "approved" ? ic("check") + "Approved" : ic("x") + "Not approved"}${Object.values(w.votes || {}).some((x) => x.reason) ? ": " + esc(Object.values(w.votes).filter((x) => x.reason).map((x) => x.reason).join(", ")) : ""}</p>`}
-      ${social("w", w)}</div>
-  </article>`;
-}
-function timeOffCard(h) {
-  const [label, icon] = OFF[h.kind] || OFF.holiday, n = Math.round((Date.parse(h.to) - Date.parse(h.from)) / 864e5) + 1;
-  const canDel = (h.user === S.me.username && (h.status !== "approved" || h.from > S.today)) || S.me.role === "admin";
-  return `<article class="card off" data-key="h-${h.id}">
-    <div class="row sp"><button class="who" data-who="${esc(h.user)}">${avatar(h.user, "s")}<b>${esc(nameOf(h.user))}</b></button>
-      ${canDel ? `<button class="iconbtn" data-del="h|${h.id}" aria-label="Remove this time off">${ic("trash-2")}</button>` : ""}</div>
-    <p class="offline">${ic(icon)}<b>${label}</b><span class="mute">${dayLabel(h.from)}${h.to !== h.from ? " to " + dayLabel(h.to) : ""} · ${n} day${n > 1 ? "s" : ""}</span></p>
-    ${h.reason ? `<p class="cap">${esc(h.reason)}</p>` : ""}
-    ${voteBar("h", h)}
-  </article>`;
-}
-// Reactions (Strava's kudos) and comments, kept quiet like Instagram: one 🔥 button and a comment icon.
-// Tap 🔥 to react; press and hold it (or tap the count) to pick another reaction and see who reacted.
-function social(kind, it, slim = false) {
-  const R = it.reactions || {}, mine = R[S.me.username], total = Object.keys(R).length;
-  const top = [...new Set(Object.values(R))].slice(0, 3).join("");
-  const n = (it.comments || []).length, last = (it.comments || []).slice(-2);
-  return `<div class="soc ${slim ? "slim" : ""}">
-    <button class="kudos ${mine ? "on" : ""}" data-react="${kind}|${it.id}" aria-label="${mine ? "Remove your reaction" : "React"}" aria-pressed="${!!mine}">${mine || ic("flame")}</button>
-    <button class="kudos" data-comments="${kind}|${it.id}" aria-label="Comments">${ic("message-circle")}${n ? `<small>${n}</small>` : ""}</button>
-    ${total ? `<button class="rsum" data-who-reacted="${kind}|${it.id}" aria-label="${total} reaction${total > 1 ? "s" : ""}">${top} <small>${total}</small></button>` : ""}
-  </div>
-  ${!slim && last.length ? `<button class="peek" data-comments="${kind}|${it.id}">${n > 2 ? `<span class="mute">View all ${n} comments</span>` : ""}${last.map((c) => `<span><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</span>`).join("")}</button>` : ""}`;
-}
-function monthCard(c) {
-  const nm = (u) => (u === S.me.username ? "You" : member(u).name);
-  const max = Math.max(1, ...c.rows.map((r) => r.days));
-  return `<article class="card recap month" data-key="m-${c.id}">
-    <p class="mute small">Month in review</p><h3>${esc(c.label)}</h3>
-    <div class="rstats"><div><small>Squad workouts</small><b>${c.total}</b></div><div><small>Sessions together</small><b>${c.sessions}</b></div><div><small>New PBs</small><b>${c.pbs.length}</b></div></div>
-    <div class="prog" style="margin-top:14px">${c.rows.map((r) => `<div class="pr">${avatar(r.user, "s")}<div><div class="mrow"><span>${esc(nm(r.user))}</span><span class="mute small">${ic("flame")}${r.streak} · ${r.kudos} reactions${r.sessions ? ` · ${r.sessions} sessions` : ""}</span></div><div class="pbar"><i style="width:${(r.days / max) * 100}%"></i></div></div><b>${r.days}</b></div>`).join("")}</div>
-    ${c.pbs.length ? `<p class="mute small" style="margin-top:12px">PBs</p>${c.pbs.map((x) => `<p>🏆 <b>${esc(nm(x.user))}</b> ${esc(pbText(x.pb))}</p>`).join("")}` : ""}
-    ${c.photo ? `<p class="mute small" style="margin-top:12px">Photo of the month · ${esc(nm(c.photo.user))}</p><button class="ph potw" data-photo="${esc(c.photo.photo)}" aria-label="Open photo of the month"><img src="/api/photo/${esc(c.photo.photo)}" alt="Photo of the month" loading="lazy"></button>` : ""}
-    ${social("m", c)}
-  </article>`;
-}
-function milestoneCard(c) {
-  const b = BADGES[c.badge] || { e: c.emoji || "🎉" };
-  return `<article class="cele-row" data-key="m-${c.id}"><span class="emo" aria-hidden="true">${b.e}</span><div class="cele-txt"><p class="ct">${esc(c.text)}</p><p class="mute small">${ago(c.created)}</p></div>${social("m", c, true)}</article>`;
-}
-function recapCard(c) {
-  const nm = (u) => (u === S.me.username ? "You" : member(u).name);
-  const wk = new Date(c.week + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-  return `<article class="card recap" data-key="m-${c.id}">
-    <p class="mute small">Week of ${wk}</p><h3>Your week</h3>
-    <div class="rrows">${c.rows.map((r) => `<div class="rr">${avatar(r.user, "s")}<span>${esc(nm(r.user))}</span><span class="dots">${Array.from({ length: 7 }, (_, i) => `<i class="${i < r.days ? "on" : ""}"></i>`).join("")}</span><b>${r.days}</b></div>`).join("")}</div>
-    <div class="rstats">
-      ${c.top.length ? `<div><small>Trained most</small><b>${c.top.map((u) => esc(nm(u))).join(" & ")}</b></div>` : ""}
-      ${c.longest ? `<div><small>Longest streak</small><b>${esc(nm(c.longest.user))} ${ic("flame")}${c.longest.streak}</b></div>` : ""}
-      <div><small>Squad streak</small><b>${ic("flame")}${c.group}</b></div>
-    </div>
-    ${c.photo ? `<p class="mute small" style="margin-top:12px">Photo of the week · ${esc(nm(c.photo.user))}</p><button class="ph potw" data-photo="${esc(c.photo.photo)}" aria-label="Open photo of the week"><img src="/api/photo/${esc(c.photo.photo)}" alt="Photo of the week" loading="lazy"></button>` : ""}
-    ${social("m", c)}
-  </article>`;
-}
-const findItem = (kind, id) => (kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id));
-async function setReaction(kind, id, e) {
-  const it = findItem(kind, id); if (!it) return;
-  const was = it.reactions || {};
-  it.reactions = { ...was }; if (e) { it.reactions[S.me.username] = e; buzz(); } else delete it.reactions[S.me.username];
-  edits++; render();
-  try { const r = await api(`react/${kind}/${id}`, { body: { e } }); it.reactions = r.reactions; edits++; } catch (err) { it.reactions = was; render(); toast(err.message); }
-}
-function react(b) {
-  if (b.dataset.held) { delete b.dataset.held; return; }
-  const [kind, id] = b.dataset.react.split("|"), it = findItem(kind, id);
-  setReaction(kind, id, it && (it.reactions || {})[S.me.username] ? null : "🔥");
-}
-function openReactions(kind, id) {
-  const it = findItem(kind, id); if (!it) return;
-  const R = it.reactions || {}, mine = R[S.me.username];
-  sheet(`<h2>Reactions</h2>
-    <div class="pick">${REACTIONS.map((e) => `<button class="${mine === e ? "on" : ""}" data-pick="${e}" aria-label="React ${e}" aria-pressed="${mine === e}">${e}</button>`).join("")}</div>
-    ${Object.keys(R).length ? `<div class="who-r">${Object.entries(R).map(([u, e]) => `<div class="row">${avatar(u, "s")}<span style="flex:1">${esc(nameOf(u))}</span><span class="big-e">${e}</span></div>`).join("")}</div>` : `<p class="mute">No reactions yet.</p>`}`, (el, close) => {
-    el.querySelectorAll("[data-pick]").forEach((x) => x.onclick = () => { close(); setReaction(kind, id, mine === x.dataset.pick ? null : x.dataset.pick); });
-  });
-}
-function openComments(kind, id) {
-  const it = kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id);
-  if (!it) return;
-  const list = () => (it.comments || []).length ? (it.comments || []).map((c) => `<div class="cmt">${avatar(c.user, "s")}<div><p><b>${esc(nameOf(c.user))}</b> ${esc(c.text)}</p><p class="mute small">${ago(c.at)}${c.user === S.me.username || S.me.role === "admin" ? ` · <button class="linkbtn" data-dc="${c.id}">Delete</button>` : ""}</p></div></div>`).join("") : `<p class="mute">No comments yet. Say something nice.</p>`;
-  sheet(`<h2>Comments</h2><div class="cmts" id="cl">${list()}</div>
-    <div class="row cbar"><input class="in cap-in2" id="ct" maxlength="300" placeholder="Add a comment…" aria-label="Comment"><button class="send" id="cs" aria-label="Send">${ic("arrow-up")}</button></div>`, (el) => {
-    const redraw = () => { edits++; $("#cl", el).innerHTML = list(); bindDel(); render(); };
-    const bindDel = () => el.querySelectorAll("[data-dc]").forEach((x) => x.onclick = async () => { try { it.comments = (await api(`comments/${kind}/${id}/${x.dataset.dc}`, { method: "DELETE" })).comments; redraw(); } catch (e) { toast(e.message); } });
-    bindDel();
-    const send = async () => {
-      const t = $("#ct", el).value.trim(); if (!t) return;
-      $("#cs", el).disabled = true;
-      try { it.comments = (await api(`comments/${kind}/${id}`, { body: { text: t } })).comments; $("#ct", el).value = ""; redraw(); $("#cl", el).lastElementChild?.scrollIntoView({ block: "nearest" }); }
-      catch (e) { toast(e.message); } finally { $("#cs", el).disabled = false; $("#ct", el).focus(); }
-    };
-    $("#cs", el).onclick = send; $("#ct", el).onkeydown = (e) => { if (e.key === "Enter") send(); };
-  });
-}
-const VIEWS = {};
-const PAGE = 12; let feedShown = PAGE, endWatch = null;
+const PAGE = 12; let feedShown = PAGE, endWatch = null, feedQuery = "", searchOpen = false, commentOn = null, allComments = new Set();
 // Shows the feed a dozen posts at a time; more appear as you get near the bottom.
 function watchEnd() {
   if (endWatch) endWatch.disconnect(); endWatch = null;
@@ -371,24 +420,199 @@ function watchEnd() {
   endWatch = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { feedShown += PAGE; render(); } }, { rootMargin: "800px" });
   endWatch.observe(end);
 }
-VIEWS.feed = () => {
-  const todo = needsMyVote();
-  const ws = allWorkouts().filter((w) => !todo.some(([k, x]) => k === "w" && x.id === w.id));
-  const offs = S.holidays.filter((h) => h.status === "pending" && !todo.some(([k, x]) => k === "h" && x.id === h.id));
-  const order = [S.me.username, ...S.members.map((m) => m.username).filter((u) => u !== S.me.username)];
-  const all = [...ws.map((w) => [w.created, () => post(w)]), ...S.cards.map((c) => [c.created, () => card(c)])].sort((a, b) => b[0] - a[0]);
-  return `
-  <div class="stories" aria-label="Today">${order.map(ring).join("")}</div>
-  ${queue.length ? `<div class="stack outqs">${queue.map(queueCard).join("")}</div>` : ""}
-  ${todo.length ? `<h2 class="lbl">Needs your vote</h2><div class="feed" data-key="votes">${todo.map(([k, x]) => (k === "w" ? post(x) : timeOffCard(x))).join("")}</div><h2 class="lbl">Feed</h2>` : ""}
-  ${setupCard()}
-  ${offs.length ? `<div class="feed" data-key="offs">${offs.map(timeOffCard).join("")}</div>` : ""}
-  ${all.length ? `<div class="feed" data-key="feed">${all.slice(0, feedShown).map((x) => x[1]()).join("")}</div>
-    ${all.length > feedShown ? `<div id="feedend" class="feedend" data-key="end"></div>` : `<div class="btns" style="margin:16px 0" data-key="older"><button class="btn ghost full" data-x="older">Load older</button></div>`}`
-    : queue.length ? "" : `<div class="empty">${ic("camera")}<h3>No posts yet</h3><p class="mute">Tap the blue camera button to post your first workout.</p></div>`}
-  ${S.members.length === 1 ? `<div class="card lonely"><h3>It's just you so far</h3><p class="mute">Streaks need mates to approve them.${S.me.role === "admin" ? " Send your group an invite link and they'll set up their own login." : ""}</p>${S.me.role === "admin" ? `<button class="btn pri full" data-x="newInvite" style="margin-top:12px">${ic("user-plus")}Invite your mates</button>` : ""}</div>` : ""}`;
+const photoBox = (w, cls = "", a = "photo", small = false) => `<button class="photo ${cls}" data-a="${a}" data-v="${a === "photo" ? "" : "w|"}${w.id}" aria-label="${esc(nameOf(w.user))}, ${esc(w.activity || "Workout")}, ${dayLabel(w.date)}"><img src="/api/photo/${esc(w.photo)}${small ? "?s=1" : ""}" alt="" loading="lazy" decoding="async">${w.photo2 && has("dual") ? `<span class="inset"><img src="/api/photo/${esc(w.photo2)}" alt="" loading="lazy"></span>` : ""}${small && w.status !== "approved" ? `<span class="pst">${w.status === "pending" ? "Waiting" : "Doesn't count"}</span>` : ""}${small && w.pb ? '<span class="ppb">🏆</span>' : ""}</button>`;
+// Reactions and comments, the same under every kind of post. Press and hold a reaction to see who reacted.
+function social(kind, it) {
+  const R = it.reactions || {}, mine = R[me()], C = it.comments || [], id = kind + "|" + it.id, open = commentOn === id, all = allComments.has(id) || open, who = Object.keys(R);
+  const bubble = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v10H9l-5 4z"/></svg>';
+  return `${has("reacts") || has("comments") ? `<div class="reacts">${has("reacts") ? REACTIONS.map((r) => { const n = who.filter((u) => R[u] === r).length; return `<button class="rx ${mine === r ? "on" : ""} ${popped === id + "|" + r ? "lq" : ""}" data-a="react" data-v="${id}|${r}" aria-pressed="${mine === r}" aria-label="React ${r}${n ? `, ${n} so far` : ""}">${r}${n ? ` <span>${n}</span>` : ""}</button>`; }).join("") : ""}
+    ${has("comments") ? `<button class="rx cbtn ${open ? "on" : ""}" data-a="comment" data-v="${id}" aria-expanded="${open}" aria-label="Write a comment">${bubble}${C.length ? ` <span>${C.length}</span>` : ""}</button>` : ""}</div>` : ""}
+  ${has("reacts") && who.length ? `<button class="sub small whor" data-a="whoReacted" data-v="${id}">${esc(who.length > 3 ? `${listNames(who.slice(0, 2)).replace(" and ", ", ")} and ${who.length - 2} others` : listNames(who))} reacted</button>` : ""}
+  ${has("comments") ? `${C.length > 2 && !all ? `<button class="sub small allc" data-a="allComments" data-v="${id}">View all ${C.length} comments</button>` : ""}
+    ${(all ? C : C.slice(-2)).map((c) => `<div class="cm" data-key="c-${c.id}"><b>${esc(nameOf(c.user))}</b> ${esc(c.text)} <span class="sub small">${ago(c.at)}${c.user === me() || isAdmin() ? ` · <button class="hlink" data-a="delComment" data-v="${id}|${c.id}">Delete</button>` : ""}</span></div>`).join("")}
+    ${open ? `<form class="cform cin" data-form="comment" data-v="${id}" novalidate><input name="t" maxlength="300" placeholder="Add a comment…" autocomplete="off" aria-label="Add a comment"><button class="csend" aria-label="Send comment">${I.send}</button></form>` : ""}` : ""}`;
+}
+let popped = null;
+function voteBox(kind, it) {
+  const V = Object.entries(it.votes || {}), ups = V.filter(([, x]) => x.v === "up").length, mine = (it.votes || {})[me()], own = it.user === me(), shut = kind === "h" && Date.now() - it.created >= 48 * 3600e3, need = needFor(kind, it.user);
+  const said = V.length ? `<div class="sub small votes">${V.map(([u, x]) => `${esc(nameOf(u))}: ${x.v === "up" ? "yes" : "no"}${x.reason ? `, “${esc(x.reason)}”` : ""}`).join(" · ")}</div>` : "";
+  if (it.status !== "pending") return said;
+  return `<div class="flagbox">${own || shut ? `<b>Waiting for ${need === 1 ? "a yes" : `${need} yeses`}.</b> ${ups} so far${kind === "h" ? `, ${closesIn(it).toLowerCase()}` : ". Your streak is safe until the group decides"}.` : `<b>${kind === "w" ? "Does it look like a real session?" : `Say yes to ${esc(member(it.user).name)}?`}</b> ${ups} of ${need} yes${kind === "h" ? " · " + closesIn(it) : ""}
+    <div class="acts"><button class="btn ${mine && mine.v === "down" ? "ghost" : ""}" data-a="vote" data-v="${kind}|${it.id}|up" aria-pressed="${!!(mine && mine.v === "up")}">${mine && mine.v === "up" ? I.check + " " : ""}${kind === "w" ? "Looks real" : "Yes"}</button><button class="btn ${mine && mine.v === "down" ? "" : "ghost"}" data-a="vote" data-v="${kind}|${it.id}|down" aria-pressed="${!!(mine && mine.v === "down")}">${kind === "w" ? "Doesn't count" : "No"}</button></div>`}${said}</div>`;
+}
+function flagNote(w) {
+  if (flagOpen(w)) return canCheck(w) ? `<div class="flagbox"><b>${esc(nameOf(w.flag.by))} flagged this.</b> Does it look like a real session?<div class="acts"><button class="btn" data-a="check" data-v="${w.id}|1">Looks real</button><button class="btn ghost" data-a="check" data-v="${w.id}|0">Doesn't count</button></div></div>`
+    : `<div class="sub small note2">${esc(nameOf(w.flag.by))} flagged this. It still counts unless someone else agrees within 24 hours.</div>`;
+  if (w.removed) return `<div class="sub small note2">Flagged by ${esc(nameOf(w.removed.flagger))} and ${esc(nameOf(w.removed.by) === "You" ? "you" : nameOf(w.removed.by))} agreed. This day doesn't count.</div>`;
+  if (w.kept) return `<div class="sub small note2">Flagged, then checked by ${esc(nameOf(w.kept.by) === "You" ? "you" : nameOf(w.kept.by))}: it counts.</div>`;
+  return "";
+}
+function post(w, top = false) {
+  const T = Object.entries(w.tags || {}).filter(([, v]) => v !== "no"), yes = T.filter(([, v]) => v === "yes").map(([u]) => u), crew = [w.user, ...yes], mine = w.user === me(), tagMe = (w.tags || {})[me()] === "pending";
+  const open = flagOpen(w), tag = open ? '<span class="tag pend">Flagged</span>' : w.status === "pending" ? '<span class="tag pend">Waiting</span>' : w.status === "denied" ? '<span class="tag no">Doesn\'t count</span>' : "";
+  const canFlag = has("flag") && !mine && w.status === "approved" && !w.flag && !w.kept && (w.tags || {})[me()] !== "yes" && S.days[w.user];
+  return `<article class="card post ${w.pb ? "pbpost" : ""} ${w.status === "denied" ? "out" : ""}" data-key="w-${w.id}" data-id="${w.id}">
+    ${w.pb ? `<div class="pbbar">🏆 New PB · ${esc(pbText(w.pb))}</div>` : ""}
+    <div class="row">${yes.length ? `<button class="jstack" data-a="user" data-v="${esc(w.user)}" aria-label="${esc(nameOf(w.user))}">${crew.slice(0, 3).map((u) => av(u)).join("")}</button>` : `<button data-a="user" data-v="${esc(w.user)}" aria-label="${esc(nameOf(w.user))}">${av(w.user)}</button>`}
+      <div class="sp"><b>${esc(listNames(crew))}</b><div class="sub small">${ago(w.takenAt || w.created)} · ${esc(w.activity || "Workout")}${yes.length ? " · Joint session" : ""}</div></div>${tag}
+      ${canFlag ? `<button class="flagbtn" data-a="flag" data-v="${w.id}" aria-label="Flag this post">${I.flag} Flag</button>` : ""}${mine || isAdmin() ? `<button class="iconbtn flat" data-a="del" data-v="w|${w.id}" aria-label="Delete this post">${ic("trash-2", 17)}</button>` : ""}</div>
+    ${photoBox(w)}
+    ${T.length && has("tag") ? `<div class="tagline">${at("user", 15)}<span>with ${T.map(([u, v]) => `${esc(u === me() ? "you" : member(u).name)}${v === "yes" ? "" : ' <span class="sub small">(waiting)</span>'}`).join(", ")}</span></div>` : ""}
+    ${tagMe && has("tag") ? `<div class="flagbox"><b>${esc(member(w.user).name)} tagged you.</b> Were you there? It'll count for your streak too.<div class="acts"><button class="btn" data-a="tagged" data-v="${w.id}|1">Yes, I was there</button><button class="btn ghost" data-a="tagged" data-v="${w.id}|0">No</button></div></div>` : ""}
+    <div class="row pstat"><span>${at("clock", 14)} ${clock(w.takenAt || w.created)}</span>${w.status === "approved" ? `<span>${I.flame} Day ${streakOn(w.user, w.date)}</span>` : ""}</div>
+    ${w.note ? `<div class="cap">${esc(w.note)}</div>` : ""}
+    ${voteBox("w", w)}${flagNote(w)}
+    ${social("w", w)}
+    ${top && !needsMyVote().some(([, x]) => x === w) && !canCheck(w) && !tagMe ? `<button class="btn ghost seen" data-a="seen" data-v="${w.id}">Seen</button>` : ""}
+  </article>`;
+}
+const daysOf = (h) => Math.round((Date.parse(h.to) - Date.parse(h.from)) / 864e5) + 1;
+function timeOffCard(h) {
+  const [label, icon] = OFF[h.kind] || OFF.holiday, canDel = (h.user === me() && (h.status !== "approved" || h.from > S.today)) || isAdmin();
+  return `<article class="card" data-key="h-${h.id}"><div class="row">${av(h.user)}<div class="sp"><b>${esc(nameOf(h.user))}</b> ${h.kind === "save" ? "asked for a streak save" : h.status === "pending" ? "asked for time off" : ""}
+      <div class="sub small tidy">${ic(icon, 14)} ${label} · ${dayLabel(h.from)}${h.to !== h.from ? " to " + dayLabel(h.to) : ""} · ${plural(daysOf(h), "day")}</div></div>
+      ${h.status === "approved" ? '<span class="tag ok">Approved</span>' : h.status === "denied" ? '<span class="tag no">Not approved</span>' : ""}${canDel ? `<button class="iconbtn flat" data-a="del" data-v="h|${h.id}" aria-label="Remove this">${ic("trash-2", 17)}</button>` : ""}</div>
+    ${h.reason ? `<div class="cap">${esc(h.reason)}</div>` : ""}${voteBox("h", h)}</article>`;
+}
+const appHead = (title, sub, icon = "trophy") => `<div class="row"><span class="appic big2">${I[icon].replace("currentColor", "#fff")}</span><div class="sp"><b>${title}</b><div class="sub small">${sub}</div></div></div>`;
+const CARDS = {
+  milestone: (c) => { const b = BADGES[c.badge]; return `<div class="row"><span class="mile">${b ? badgeSvg(c.badge, 44) : esc(c.emoji || "🎉")}</span><div class="sp"><b>${esc(c.text)}</b><div class="sub small">${b ? esc(b.t) + " · " : ""}${ago(c.created)}</div></div></div>`; },
+  recap: (c) => `${appHead("Your week in " + esc(group()), "Week of " + fmt(c.week, { day: "numeric", month: "short" }), "group")}
+    <div class="inner">${c.rows.map((r) => `<div class="row rr">${av(r.user, "mini2")}<span class="sp">${esc(nameOf(r.user))}</span><span class="wdots" aria-hidden="true">${Array.from({ length: 7 }, (_, i) => `<i class="${i < r.days ? "on" : ""}"></i>`).join("")}</span><b>${r.days}</b></div>`).join("")}</div>
+    <div class="facts">${c.top.length ? `<div><span>Trained most</span><b>${esc(listNames(c.top))}</b></div>` : ""}${c.longest ? `<div><span>Longest streak</span><b>${esc(nameOf(c.longest.user))} ${c.longest.streak}${I.flame}</b></div>` : ""}<div><span>Group streak</span><b>${c.group}${I.flame}</b></div></div>${bestPhoto(c, "week")}`,
+  month: (c) => { const max = Math.max(1, ...c.rows.map((r) => r.days)); return `${appHead(esc(c.label), "Month in review", "group")}
+    <div class="facts"><div><span>Sessions</span><b>${c.total}</b></div><div><span>Planned together</span><b>${c.sessions}</b></div><div><span>New PBs</span><b>${c.pbs.length}</b></div></div>
+    <div class="inner">${c.rows.map((r) => `<div class="row bar1">${av(r.user, "mini2")}<div class="sp"><div class="row"><span class="sp small"><b>${esc(nameOf(r.user))}</b></span><span class="sub small">${r.streak}-day streak · ${plural(r.kudos, "reaction")}</span></div><div class="prog"><i style="width:${(r.days / max) * 100}%"></i></div></div><b>${r.days}</b></div>`).join("")}</div>
+    ${c.pbs.map((x) => `<div class="small pbl">🏆 <b>${esc(nameOf(x.user))}</b> ${esc(pbText(x.pb))}</div>`).join("")}${bestPhoto(c, "month")}`; },
+  awards: (c) => `${appHead("Let’s Gym", `${esc(c.label)} · Monthly awards`)}<button class="awpost" data-a="reveal" data-v="${c.id}">${c.awards.map((a) => `<span class="row">${awardIcon(a.k, 32)}<span class="sp small"><b>${AWARDS[a.k].t}</b></span>${av(a.user, "mini2")}<b class="small">${esc(nameOf(a.user))}</b></span>`).join("")}<span class="sub small">Tap to watch the reveal</span></button>`,
+  myweek: (c) => { const ps = c.posts.filter((p) => c.created < Date.now() - 50 * 864e5 || S.workouts.some((w) => w.id === p.id)); return `<div class="row">${av(c.user)}<div class="sp"><b>${esc(nameOf(c.user))}</b><div class="sub small">${ago(c.created)} · Weekly recap</div></div></div>
+    <div class="rgrid big">${ps.map((p) => `<button class="photo" data-a="openPost" data-v="w|${p.id}" aria-label="Open photo"><img src="/api/photo/${esc(p.photo)}?s=1" alt="" loading="lazy"></button>`).join("")}</div><div><b>${plural(c.days, "session")} this week</b> · ${fmt(c.from, { day: "numeric", month: "short" })} to ${fmt(c.to, { day: "numeric", month: "short" })}</div>`; },
 };
-const card = (c) => (c.kind === "recap" ? recapCard(c) : c.kind === "month" ? monthCard(c) : milestoneCard(c));
+const bestPhoto = (c, when) => (c.photo ? `<div class="sub small bestl">Photo of the ${when} · ${esc(nameOf(c.photo.user))}</div><button class="photo best" data-a="openPost" data-v="w|${c.photo.id}" aria-label="Photo of the ${when}"><img src="/api/photo/${esc(c.photo.photo)}" alt="" loading="lazy"></button>` : "");
+const card = (c) => `<article class="card post" data-key="m-${c.id}">${(CARDS[c.kind] || CARDS.milestone)(c)}${social("m", c)}</article>`;
+const cardOn = (c) => !((c.kind === "recap" || c.kind === "myweek") && !has("recap")) && !(c.kind === "awards" && !has("awards")) && !(c.badge && !has("badges"));
+
+VIEWS.feed = () => {
+  const q = feedQuery.trim().toLowerCase(), need = needsMyVote(), order = [me(), ...S.members.map((m) => m.username).filter((u) => u !== me())];
+  const first = (w) => need.some(([, x]) => x === w) || canCheck(w) || ((w.tags || {})[me()] === "pending" && has("tag")) || !isSeen(w);
+  const ws = allWorkouts(), top = q ? [] : [...need.filter(([k]) => k === "h").map(([, h]) => [3, h.created, () => timeOffCard(h)]), ...ws.filter(first).map((w) => [canCheck(w) ? 2 : need.some(([, x]) => x === w) ? 1 : 0, w.created, () => post(w, true)])].sort((a, b) => b[0] - a[0] || b[1] - a[1]);
+  const match = (w) => [member(w.user).name, w.activity, w.note, w.pb, ...Object.keys(w.tags || {}).map((u) => member(u).name)].join(" ").toLowerCase().includes(q);
+  const rest = q ? ws.filter(match).map((w) => [w.created, () => post(w)]) : [...ws.filter((w) => !first(w)).map((w) => [w.created, () => post(w)]), ...S.cards.filter(cardOn).map((c) => [c.created, () => card(c)]), ...S.holidays.filter((h) => h.status === "pending" && !need.some(([, x]) => x === h)).map((h) => [h.created, () => timeOffCard(h)])];
+  rest.sort((a, b) => b[0] - a[0]);
+  return `<h1 class="vh">Feed</h1>
+  <div class="fsearch ${searchOpen || q ? "open" : ""}"><button class="fsbtn" data-a="search" aria-label="Search posts">${I.search}</button><input id="fsq" placeholder="Search people, workouts or captions" autocomplete="off" aria-label="Search posts" ${searchOpen || q ? "" : 'tabindex="-1"'}><button class="fsx" data-a="searchOff" aria-label="Close search">${I.x}</button></div>
+  <div class="rings ${order.length > 4 ? "big" : "fit"}" aria-label="Today">${order.map(ring).join("")}</div>
+  ${queue.map(queueCard).join("")}${q ? "" : setupCard()}
+  ${q ? "" : top.length ? `<div data-key="top">${top.map((x) => x[2]()).join("")}</div>` : ws.length ? `<div class="card quiet" data-key="quiet"><b>All caught up</b><p class="sub">Nothing new to approve or see.</p></div>` : `<div class="card quiet" data-key="none"><b>No posts yet</b><p class="sub">Swipe to the camera and post the first session.</p></div>`}
+  ${S.members.length === 1 ? `<div class="card quiet" data-key="lonely"><b>It's just you so far</b><p class="sub">Streaks need mates to check them.</p>${isMod() ? '<button class="btn acc" data-a="newInvite">Invite your mates</button>' : ""}</div>` : ""}
+  ${rest.length ? `${q ? "" : "<h2>Earlier</h2>"}<div data-key="rest">${rest.slice(0, feedShown).map((x) => x[1]()).join("")}</div>` : q ? `<p class="sub quiet">No posts match “${esc(feedQuery.trim())}”.</p>` : ""}
+  ${rest.length > feedShown ? '<div id="feedend" data-key="end"></div>' : `<button class="btn ghost" data-a="older" data-key="older">Load older posts</button>`}`;
+};
+A.search = () => { searchOpen = true; render(); setTimeout(() => $("#fsq").focus(), 180); };
+A.searchOff = () => { searchOpen = false; feedQuery = ""; $("#fsq").value = ""; $("#fsq").blur(); render(); };
+A.seen = (v) => { markSeen(v); render(); };
+A.older = async (v, b) => {
+  b.disabled = true;
+  try {
+    const d = new Date((olderMonth || S.today.slice(0, 7)) + "-15T12:00:00Z"); d.setUTCMonth(d.getUTCMonth() - (olderMonth ? 1 : 2));
+    olderMonth = d.toISOString().slice(0, 7);
+    const r = await api("workouts?month=" + olderMonth), name = fmt(olderMonth + "-15", { month: "long" }); older = older.concat(r.workouts); render();
+    toast(r.workouts.length ? "Loaded " + name : "No posts in " + name);
+  } catch (e) { toast(e.message); } finally { b.disabled = false; }
+};
+A.whoReacted = (v) => openReactions(...v.split("|"));
+A.allComments = (v) => { allComments.add(v); render(); };
+A.comment = (v, b) => { commentOn = commentOn === v ? null : v; render(); if (commentOn) setTimeout(() => { const i = b.closest("article") && $(".cform input", b.closest("article")); if (i) i.focus(); }, 60); };
+FORMS.comment = async (f) => {
+  const [k, id] = f.dataset.v.split("|"), t = f.t.value.trim(), it = findItem(k, id); if (!t || !it) return;
+  f.querySelector("button").disabled = true;
+  try { it.comments = (await api(`comments/${k}/${id}`, { body: { text: t } })).comments; f.reset(); edits++; changed(); allComments.add(f.dataset.v); render(); } catch (e) { toast(e.message); } finally { f.querySelector("button").disabled = false; }
+};
+A.delComment = async (v) => { const [k, id, c] = v.split("|"), it = findItem(k, id); if (!it || !await ask({ title: "Delete this comment?", ok: "Delete", danger: true })) return; try { it.comments = (await api(`comments/${k}/${id}/${c}`, { method: "DELETE" })).comments; edits++; changed(); render(); } catch (e) { toast(e.message); } };
+const findItem = (kind, id) => (kind === "w" ? allWorkouts().find((x) => x.id === id) : S.cards.find((x) => x.id === id));
+async function setReaction(kind, id, e) {
+  const it = findItem(kind, id); if (!it) return;
+  const was = it.reactions || {}; it.reactions = { ...was };
+  if (e) { it.reactions[me()] = e; buzz(); popped = `${kind}|${id}|${e}`; setTimeout(() => { popped = null; }, 700); } else delete it.reactions[me()];
+  edits++; render();
+  try { it.reactions = (await api(`react/${kind}/${id}`, { body: { e } })).reactions; edits++; } catch (err) { it.reactions = was; render(); toast(err.message); }
+}
+A.react = (v) => { const [k, id, r] = v.split("|"), it = findItem(k, id); if (it) setReaction(k, id, (it.reactions || {})[me()] === r ? null : r); };
+function openReactions(kind, id) {
+  const it = findItem(kind, id); if (!it) return; const R = Object.entries(it.reactions || {});
+  sheet(`<h2>Reactions</h2>${R.length ? `<div class="card">${R.map(([u, e]) => `<div class="lrow">${av(u)}<b class="sp">${esc(nameOf(u))}</b><span class="bigr">${e}</span></div>`).join("")}</div>` : '<p class="sub">No reactions yet.</p>'}`);
+}
+// Tap a photo to see it full size. Double-tap it to give it a flame.
+let lastTap = { id: null, t: 0 }, tapTimer = null;
+A.photo = (v, b, e) => {
+  if (lastTap.id === v && Date.now() - lastTap.t < 320) {
+    clearTimeout(tapTimer); lastTap = { id: null, t: 0 };
+    if (!has("reacts")) return;
+    const r = b.getBoundingClientRect(), f = document.createElement("span"); f.className = "lqburst"; f.style.left = (e.clientX || r.left + r.width / 2) - r.left + "px"; f.style.top = (e.clientY || r.top + r.height / 2) - r.top + "px"; f.innerHTML = "<span>🔥</span>";
+    b.append(f); buzz(); setTimeout(() => { f.remove(); const it = findItem("w", v); if (it && !(it.reactions || {})[me()]) setReaction("w", v, "🔥"); }, 850); return;
+  }
+  lastTap = { id: v, t: Date.now() }; clearTimeout(tapTimer); tapTimer = setTimeout(() => viewPhoto(v), 320);
+};
+A.openPost = (v) => { const [k, id] = v.split("|"); openPost(id, k); };
+function openPost(id, kind = "w") {
+  let paint;
+  sheet('<div class="onepost"></div>', (el) => {
+    paint = () => { const it = findItem(kind, id); morph($(".onepost", el), !it ? '<p class="sub">This post isn\'t here any more.</p>' : kind === "w" ? post(it) : card(it)); };
+    paint(); live.add(paint);
+  }, () => live.delete(paint));
+}
+function overlay(cls, label, html, setup, onClosed) {
+  const v = document.createElement("div"); v.className = cls; v.setAttribute("role", "dialog"); v.setAttribute("aria-modal", "true"); v.setAttribute("aria-label", label); v.tabIndex = -1; v.innerHTML = html; document.body.append(v);
+  const close = openLayer(v, () => { v.remove(); if (onClosed) onClosed(); });
+  $$("[data-close]", v).forEach((b) => { b.onclick = close; }); if (setup) setup(v, close); v.focus({ preventScroll: true }); return close;
+}
+function viewPhoto(id) {
+  const w = findItem("w", id); if (!w) return;
+  overlay("viewer full", "Photo", `<img src="/api/photo/${esc(w.photo)}" alt="${esc(nameOf(w.user))}, ${esc(w.activity)}">${w.photo2 && has("dual") ? `<button class="inset" aria-label="Swap photos"><img src="/api/photo/${esc(w.photo2)}" alt=""></button>` : ""}<button class="iconbtn glass vx" data-close aria-label="Close">${I.x}</button>${w.user === me() ? `<button class="btn glass vshare">${ic("share")} Share</button>` : ""}`, (v, close) => {
+    const a = $("img", v), s = $(".inset", v); if (s) s.onclick = (e) => { e.stopPropagation(); const b = $("img", s), t = a.src; a.src = b.src; b.src = t; };
+    a.onclick = close; const b = $(".vshare", v); if (b) b.onclick = () => sharePost(w, b);
+  });
+}
+// Voting shows straight away; the server's answer then settles it.
+A.vote = async (value) => {
+  const [kind, id, v] = value.split("|"), it = (kind === "w" ? allWorkouts() : S.holidays).find((x) => x.id === id); if (!it) return;
+  const mine = (it.votes || {})[me()];
+  const send = async (body) => {
+    const was = it.votes; it.votes = { ...(it.votes || {}) }; if (body.v) it.votes[me()] = { ...body, at: Date.now() }; else delete it.votes[me()];
+    buzz(); edits++; changed(); render();
+    try {
+      const r = await api(`${kind === "w" ? "workouts" : "holidays"}/${id}/vote`, { body }), before = it.status; Object.assign(it, r.workout || r.holiday); settle(it, before);
+      if (kind === "w" && it.status !== before) { markSeen(id); toast(it.status === "approved" ? `${member(it.user).name}'s session counts` : "Doesn't count"); }
+      changed(); render(); refresh();
+    } catch (e) { it.votes = was; changed(); render(); toast(e.message); }
+  };
+  if (mine && mine.v === v) return send({ v: null });
+  if (v === "up") return send({ v: "up" });
+  const reason = await ask({ title: kind === "w" ? `Say ${member(it.user).name}'s post doesn't count?` : `Vote no to ${member(it.user).name}?`, ok: kind === "w" ? "Doesn't count" : "Vote no", danger: true, input: { placeholder: "Reason (optional, they'll see it)", label: "Reason" } });
+  if (reason !== null) send({ v: "down", reason });
+};
+// keeps the day counts right on screen when a post starts or stops counting
+function settle(it, before) {
+  edits++; if (!it.date || before === it.status) return;
+  const n = it.status === "approved" ? 1 : before === "approved" ? -1 : 0, d = { ...(S.days[it.user] || {}) }; d[it.date] = Math.max(0, (d[it.date] || 0) + n); S.days[it.user] = d;
+}
+A.flag = async (v) => {
+  const it = findItem("w", v); if (!it || !await ask({ title: `Flag ${member(it.user).name}'s post?`, body: "It still counts until someone else in the group checks it. If nobody does within 24 hours, it stands.", ok: "Flag it", danger: true })) return;
+  try { Object.assign(it, (await api(`workouts/${v}/flag`, { body: {} })).workout); markSeen(v); edits++; changed(); render(); toast("Flagged", "Someone else in the group will check it."); } catch (e) { toast(e.message); }
+};
+A.check = async (v, b) => {
+  const [id, y] = v.split("|"), it = findItem("w", id); if (!it) return; b.disabled = true;
+  try { const before = it.status, w = (await api(`workouts/${id}/check`, { body: { real: y === "1" } })).workout; delete it.flag; Object.assign(it, w); settle(it, before); markSeen(id); changed(); render(); toast(y === "1" ? "Checked: it counts" : "Doesn't count"); refresh(); } catch (e) { toast(e.message); b.disabled = false; }
+};
+A.tagged = (v, b) => { const [id, y] = v.split("|"); markSeen(id); act(b, () => api(`workouts/${id}/tag`, { body: { yes: y === "1" } }), y === "1" ? "Counted for you too" : "Tag removed"); };
+A.del = async (v, b) => {
+  const [kind, id] = v.split("|");
+  if (!await ask(kind === "w" ? { title: "Delete this post?", body: "The photo goes too, and it stops counting towards the streak.", ok: "Delete", danger: true } : { title: "Remove this request?", ok: "Remove", danger: true })) return;
+  await act(b, () => api((kind === "w" ? "workouts/" : "holidays/") + id, { method: "DELETE" }), "Deleted");
+  if (older.some((w) => w.id === id)) { older = older.filter((w) => w.id !== id); render(); }
+};
+A.dropQueued = async (v) => { if (!await ask({ title: "Delete this unsent post?", body: "The photo isn't saved anywhere else.", ok: "Delete", danger: true })) return; await outbox.remove(v); queue = queue.filter((q) => q.cid !== v); changed(); render(); };
+A.nudge = (v, b) => act(b, () => api("nudge/" + v, { body: {} }), "Nudge sent", `${member(v).name} gets a reminder to post.`);
 
 /* ---------- first few days: get the app set up ---------- */
 const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -396,948 +620,635 @@ const ios = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.pl
 let installEvent = null;
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvent = e; if (S) render(); });
 const pushOn = () => S.push.subs > 0 && store.get("push") === 1;
-function setupSteps() {
-  const phone = matchMedia("(pointer: coarse)").matches, steps = [];
-  if (phone || installEvent) steps.push(["install", "Add it to your Home Screen", "Opens like a normal app", standalone(), "smartphone"]);
-  if (phone && ("PushManager" in window || ios())) steps.push(["pushStep", "Turn on notifications", "So your streak never ends by surprise", pushOn(), "bell"]);
-  steps.push(["pickAvatar", "Add a profile photo", "So the squad can spot you", !!S.me.avatar, "user-round"]);
-  steps.push(["firstPost", "Post your first workout", "Take a photo and get it approved", Object.keys(S.days[S.me.username] || {}).length > 0 || S.workouts.some((w) => w.user === S.me.username), "camera"]);
-  return steps;
-}
 function setupCard() {
   if (store.get("setup_done")) return "";
-  const steps = setupSteps(), left = steps.filter((x) => !x[3]);
-  if (!left.length) { store.set("setup_done", 1); return ""; }
-  return `<section class="card setup" data-key="setup"><div class="row sp"><h3>Get set up</h3><button class="iconbtn" data-x="setupDone" aria-label="Hide this">${ic("x")}</button></div>
-    <div class="pbar"><i style="width:${((steps.length - left.length) / steps.length) * 100}%"></i></div>
-    ${steps.map(([x, t, d, done, icon]) => done ? `<div class="step done">${ic("check")}<span><b>${t}</b></span></div>` : `<button class="step" data-x="${x}">${ic(icon)}<span><b>${t}</b><small>${d}</small></span>${ic("chevron-left", "flip")}</button>`).join("")}
-    <input type="file" id="avfile2" accept="image/*" hidden></section>`;
+  const phone = matchMedia("(pointer: coarse)").matches, steps = [];
+  if (phone || installEvent) steps.push(["install", "", "Add it to your Home Screen", "Opens like a normal app", standalone(), "smartphone"]);
+  if (phone && ("PushManager" in window || ios())) steps.push(["pushStep", "", "Turn on notifications", "So your streak never ends by surprise", pushOn(), "bell"]);
+  steps.push(["go", "edit", "Add a profile photo", "So your mates can spot you", !!S.me.avatar, "user-round"]);
+  steps.push(["go", "camera", "Post your first session", "Take a photo and get it approved", totalOf(me()) > 0 || S.workouts.some((w) => w.user === me()), "camera"]);
+  const left = steps.filter((x) => !x[4]); if (!left.length) { store.set("setup_done", 1); return ""; }
+  return `<section class="card" data-key="setup"><div class="row"><h2 class="sp">Get set up</h2><button class="iconbtn flat" data-a="setupDone" aria-label="Hide this">${at("x", 18)}</button></div><div class="prog"><i style="width:${((steps.length - left.length) / steps.length) * 100}%;background:var(--acc)"></i></div>
+    ${steps.map(([a, v, t, d, done, icon]) => (done ? `<div class="srow done"><span class="sico">${I.check}</span><b>${t}</b></div>` : `<button class="srow" data-a="${a}" data-v="${v}"><span class="sico">${ic(icon)}</span><span class="sp"><b>${t}</b><div class="sub small">${d}</div></span>${chevron}</button>`)).join("")}</section>`;
+}
+A.setupDone = () => { store.set("setup_done", 1); render(); toast("Hidden", "It's all still in your settings."); };
+A.install = () => openInstall();
+A.pushStep = () => { if (ios() && !standalone()) return openInstall("Notifications only work from the Home Screen on iPhone, so do this first."); togglePush(false); };
+async function openInstall(why = "") {
+  if (installEvent) { const ev = installEvent; installEvent = null; ev.prompt(); const r = await ev.userChoice.catch(() => ({})); if (r.outcome === "accepted") toast("Added", "Open it from your Home Screen."); render(); return; }
+  const steps = ios() ? [["share", "Tap the Share button in Safari's toolbar"], ["plus", "Scroll down and tap Add to Home Screen"], ["flame", "Open Let’s Gym from your Home Screen and log in"]] : [["settings", "Open your browser's menu (the three dots)"], ["plus", "Tap Install app or Add to Home screen"], ["flame", "Open Let’s Gym from your Home Screen"]];
+  sheet(`<h2>Add to your Home Screen</h2>${why ? `<p class="sub">${esc(why)}</p>` : ""}<div class="card">${steps.map(([i, t]) => `<div class="srow"><span class="sico">${ic(i)}</span><span class="sp">${t}</span></div>`).join("")}</div><button class="btn acc" data-close>Got it</button>`);
 }
 
-/* ---------- activity: what happened on your posts and plans ---------- */
+/* ---------- alerts: what's waiting for you, and what happened on your posts and plans ---------- */
 function activity() {
   return once("activity", () => {
-    const me = S.me.username, out = [], add = (at, u, text, to, icon) => at && u !== me && out.push({ at, u, text, to, icon });
+    const mine = me(), out = [], add = (time, u, text, to, icon) => time && u !== mine && out.push({ at: time, u, text, to, icon });
     for (const [kind, it] of [...S.workouts.map((w) => ["w", w]), ...S.cards.map((c) => ["m", c])]) {
-      const mine = it.user === me, what = kind === "m" ? "your milestone" : it.activity && it.activity !== "Workout" ? `your ${it.activity} post` : "your post", to = `${kind}|${it.id}`;
-      const joined = (it.comments || []).some((c) => c.user === me);
-      if (mine) {
-        if (kind === "w") for (const [u, v] of Object.entries(it.votes || {})) add(v.at, u, v.v === "up" ? `approved ${what}` : `didn't approve ${what}${v.reason ? `: ${v.reason}` : ""}`, to, v.v === "up" ? "✅" : "❌");
+      const own = it.user === mine, what = kind === "m" ? (it.kind === "myweek" ? "your week" : "your milestone") : it.activity && it.activity !== "Workout" ? `your ${it.activity} post` : "your post", to = `${kind}|${it.id}`, joined = (it.comments || []).some((c) => c.user === mine);
+      if (own) {
+        if (kind === "w") {
+          for (const [u, v] of Object.entries(it.votes || {})) add(v.at, u, v.v === "up" ? `said ${what} looks real` : `said ${what} doesn't count${v.reason ? `: ${v.reason}` : ""}`, to, v.v === "up" ? "✅" : "❌");
+          if (flagOpen(it)) add(it.flag.at, it.flag.by, `flagged ${what}. It still counts unless someone agrees`, to, "🚩");
+          if (it.kept) add(it.kept.at, it.kept.by, `checked ${what}: it counts`, to, "✅"); if (it.removed) add(it.removed.at, it.removed.by, `agreed ${what} doesn't count`, to, "❌");
+        }
         // one line per post, however many people reacted
-        const rs = Object.entries(it.reactions || {}).filter(([u]) => u !== me).map(([u, e]) => [(it.reactedAt || {})[u] || 0, u, e]).sort((a, b) => b[0] - a[0]);
+        const rs = Object.entries(it.reactions || {}).filter(([u]) => u !== mine).map(([u, e]) => [(it.reactedAt || {})[u] || 0, u, e]).sort((a, b) => b[0] - a[0]);
         if (rs.length) add(rs[0][0], rs[0][1], `${rs.length === 2 ? `and ${member(rs[1][1]).name} ` : rs.length > 2 ? `and ${rs.length - 1} others ` : ""}reacted to ${what}`, to, rs[0][2]);
       }
-      for (const c of it.comments || []) if (mine || (joined && c.user !== me)) add(c.at, c.user, `${mine ? `commented on ${what}` : "also commented"}: ${c.text}`, to, "💬");
-      if (kind === "w" && (it.tags || {})[me] === "pending") add(it.created, it.user, "says you trained together. Is that right?", to, "🤝");
+      for (const c of it.comments || []) if (own || (joined && c.user !== mine)) add(c.at, c.user, `${own ? `commented on ${what}` : "also commented"}: ${c.text}`, to, "💬");
     }
-    for (const h of S.holidays) if (h.user === me) for (const [u, v] of Object.entries(h.votes || {})) add(v.at, u, `voted ${v.v === "up" ? "yes" : "no"} on your ${h.kind === "save" ? "streak save" : "time off"}`, "timeoff", v.v === "up" ? "✅" : "❌");
-    for (const e of S.events) if (e.by === me) for (const [u, x] of Object.entries(e.responses || {})) add(x.at, u, x.r === "going" ? `is in for ${e.activity}` : x.r === "no" ? `can't make ${e.activity}` : `suggested another time for ${e.activity}`, "plans", x.r === "going" ? "💪" : x.r === "no" ? "🙅" : "🕒");
-    const month = Date.now() - 30 * 864e5;
-    return out.filter((x) => x.at > month).sort((a, b) => b.at - a.at).slice(0, 60);
+    for (const h of S.holidays) if (h.user === mine) for (const [u, v] of Object.entries(h.votes || {})) add(v.at, u, `voted ${v.v === "up" ? "yes" : "no"} on your ${h.kind === "save" ? "streak save" : "time off"}`, "timeoff", v.v === "up" ? "✅" : "❌");
+    for (const e of S.events) if (e.by === mine) for (const [u, x] of Object.entries(e.responses || {})) add(x.at, u, x.r === "going" ? `is in for ${e.activity}` : x.r === "no" ? `can't make ${e.activity}` : `suggested another time for ${e.activity}`, "plans", x.r === "going" ? "💪" : x.r === "no" ? "🙅" : "🕒");
+    return out.filter((x) => x.at > Date.now() - 30 * 864e5).sort((a, b) => b.at - a.at).slice(0, 60);
   });
 }
 const lastSeen = () => store.get("seen", Date.now() - 2 * 864e5);
-function openActivity() {
-  const list = activity(), seen = lastSeen();
-  store.set("seen", Date.now()); render();
-  sheet(`<h2>Activity</h2>${list.length ? `<div class="acts">${list.map((x) => `<button class="actv ${x.at > seen ? "new" : ""}" data-to="${x.to}"><span class="aface">${avatar(x.u)}<i>${x.icon}</i></span><span><b>${esc(nameOf(x.u))}</b> ${esc(x.text)}<small class="mute"> ${ago(x.at)}</small></span></button>`).join("")}</div>`
-    : `<div class="empty">${ic("bell")}<h3>Nothing yet</h3><p class="mute">Votes, reactions and comments on your posts show up here.</p></div>`}`, (el, close) => {
-    el.querySelectorAll("[data-to]").forEach((b) => b.onclick = () => { const [k, id] = b.dataset.to.split("|"); if (id) openPost(id, k); else { close(); go(k); } });
-  });
+// The panel that slides in from the right: the menu, or your alerts. Drag it right to close.
+function drawer(label, html, from) {
+  let shut, paint;
+  shut = overlay("drawer", label, `<aside class="dpanel"></aside>`, (v, close) => {
+    const p = $(".dpanel", v); paint = () => { morph(p, html()); }; paint(); live.add(paint);
+    p.addEventListener("click", (e) => { if (e.target.closest("[data-x]")) leave(); });
+    const leave = () => { v.classList.add("out"); setTimeout(close, calm.matches ? 0 : 230); };
+    v.addEventListener("click", (e) => { if (e.target === v) leave(); });
+    if (from && !calm.matches) { const r = from.getBoundingClientRect(), q = p.getBoundingClientRect(); p.style.transformOrigin = `${r.left + r.width / 2 - q.left}px ${r.top + r.height / 2 - q.top}px`; p.classList.add("fromorigin"); }
+    let x = 0, y = 0, dx = 0, lock = null;
+    p.addEventListener("touchstart", (e) => { x = e.touches[0].clientX; y = e.touches[0].clientY; dx = 0; lock = null; }, { passive: true });
+    p.addEventListener("touchmove", (e) => { const a = e.touches[0].clientX - x, b = e.touches[0].clientY - y; if (!lock && Math.max(Math.abs(a), Math.abs(b)) > 8) lock = Math.abs(a) > Math.abs(b) ? "x" : "y"; if (lock !== "x") return; dx = Math.max(0, a); p.style.animation = p.style.transition = "none"; p.style.transform = `translateX(${dx}px)`; }, { passive: true });
+    p.addEventListener("touchend", () => { if (lock !== "x") return; p.style.transition = "transform .22s cubic-bezier(.2,.8,.2,1)"; if (dx > p.offsetWidth * 0.3) { p.style.transform = "translateX(100%)"; setTimeout(close, 200); } else p.style.transform = ""; }, { passive: true });
+  }, () => live.delete(paint));
 }
+function openAlerts(b) {
+  const seen = lastSeen(); store.set("seen", Date.now()); paintDock();
+  drawer("Alerts", () => {
+    const hs = needsMyVote().filter(([k]) => k === "h"), ws = [...needsMyVote().filter(([k]) => k === "w").map(([, w]) => w), ...S.workouts.filter((w) => canCheck(w) || ((w.tags || {})[me()] === "pending" && has("tag")))], risk = S.members.filter((m) => m.username !== me() && status(m.username).risk), news = activity();
+    return `<div class="row dhead"><h2 class="sp">Alerts</h2><button class="iconbtn" data-x aria-label="Close alerts">${I.x}</button></div><div class="dscroll">
+      ${!pushOn() ? `<div class="card row"><div class="sp small"><b>Get streak warnings</b><br><span class="muted">${ios() && !standalone() ? "Add Let’s Gym to your Home Screen and turn on notifications." : "Turn on notifications on this phone."}</span></div><button class="btn sm" data-a="pushStep">Turn on</button></div>` : ""}
+      ${hs.map(([, h]) => timeOffCard(h)).join("")}
+      ${ws.map((w) => `<button class="card row wide" data-a="openPost" data-v="w|${w.id}">${av(w.user)}<span class="sp"><b>${esc(member(w.user).name)}</b> ${canCheck(w) ? "was flagged. Can you check it?" : (w.tags || {})[me()] === "pending" ? "tagged you. Were you there?" : `posted ${esc(w.activity || "a session")}. Does it count?`}<div class="sub small">${ago(w.created)}</div></span>${chevron}</button>`).join("")}
+      ${risk.map((m) => `<div class="card row">${av(m.username)}<div class="sp"><b>${esc(m.name)}</b>'s ${status(m.username).current}-day streak ends at midnight<div class="sub small">${hoursLeft()}h left</div></div><button class="btn sm" data-a="nudge" data-v="${esc(m.username)}">Nudge</button></div>`).join("")}
+      ${news.length ? `<div class="card flush">${news.map((x) => `<button class="srow" data-a="alert" data-v="${esc(x.to)}"><span class="aface">${av(x.u)}<i>${x.icon}</i></span><span class="sp small"><b>${esc(nameOf(x.u))}</b> ${esc(x.text)}<span class="sub"> ${ago(x.at)}</span></span>${x.at > seen ? '<i class="dot new"></i>' : ""}</button>`).join("")}</div>` : hs.length + ws.length + risk.length ? "" : '<div class="card quiet"><b>Nothing yet</b><p class="sub">Votes, reactions and comments on your posts show up here.</p></div>'}</div>`;
+  }, b || $("#dock .fpro2"));
+}
+A.alerts = (v, b) => openAlerts(b);
+A.alert = (v) => { const [k, id] = v.split("|"); if (id) openPost(id, k); else go(k); };
+A.menu = (v, b) => drawer("Menu", () => `<div class="row dhead"><div class="sp"><b class="dname">${esc(S.me.name)}</b><span class="sub small">@${esc(me())} · ${esc(group())}</span></div><button class="iconbtn" data-x aria-label="Close menu">${I.x}</button></div>
+  <div class="dscroll">${[["edit", "Edit profile", "Name, bio, photo and password", I.user], ["u/" + me(), "Preview my profile", "See what your friends see", I.feed], ["alerts", "Alerts", "Votes, nudges and updates", I.bell], ...(has("timeoff") ? [["timeoff", "Time off", "Ill, on holiday or injured? Protect your streak", at("clock", 20)]] : []), ["rules", "How streaks work", "Rest days, freezes, flags and saves", ic("circle-help", 20)], ...(isMod() ? [["admin", "Admin", "Members, passwords, rules and features", I.shield]] : []), ["settings", "Settings", "Notifications, appearance and units", I.gear]]
+    .map(([v2, l, d, i]) => `<button class="ditem" data-a="${v2 === "alerts" ? "alerts" : "go"}" data-v="${esc(v2)}"><span class="dic">${i}</span><span class="sp"><b>${l}</b><span class="sub small">${d}</span></span>${chevron}</button>`).join("")}</div>
+  <button class="btn ghost" data-a="logout">Log out</button>`, b);
 
 /* ---------- streaks ---------- */
-function weekStrip(u) {
-  const mine = offOf(u), { workouts, holidays } = coveredDays(heldDays(u), mine), real = S.days[u] || {};
-  const ws = weekStart(S.today); let used = 0, alive = streak(heldDays(u), mine, addDays(ws, -1), S.cfg.restDays).current > 0;
-  const words = { w: "trained", p: "waiting for votes", h: "time off", r: "rest day", x: "missed", t: "today", "": "" };
-  return `<div class="week">${["M", "T", "W", "T", "F", "S", "S"].map((l, i) => {
-    const d = addDays(ws, i); let cls = "";
-    if (workouts.has(d)) { cls = real[d] > 0 ? "w" : "p"; alive = true; } else if (holidays.has(d)) cls = "h";
-    else if (d < S.today) { if (alive && used < S.cfg.restDays) { used++; cls = "r"; } else { cls = alive ? "x" : ""; alive = false; } }
-    else if (d === S.today) cls = status(u).pending ? "p" : "t";
-    return `<div class="wd ${cls}" role="img" aria-label="${dayLabel(d)}${words[cls] ? ": " + words[cls] : ""}"><span>${l}</span><i>${cls === "w" ? ic("check") : cls === "p" ? ic("clock") : cls === "h" ? ic("plane") : cls === "r" ? "R" : cls === "x" ? ic("x") : ""}</i></div>`;
-  }).join("")}</div>`;
-}
-const stateLine = (s) => ({ done: "Done today", off: "Time off", pending: "Waiting for votes", risk: "Ends at midnight", todo: s.restLeft ? `${s.restLeft} rest day${s.restLeft > 1 ? "s" : ""} left` : "Not posted yet" }[s.state]);
-// Leaderboard: current streak (default), each person's best ever streak, or all-time workout days.
 let board = "now";
-const BOARDS = { now: ["Streak", (r) => r.s.current, "flame", "day streak"], best: ["Best ever", (r) => r.s.best, "trophy", "best streak"], all: ["All time", (r) => r.total, "dumbbell", "workouts"] };
-VIEWS.streaks = () => {
-  const me = status(S.me.username);
-  const [, score, bIcon, bWord] = BOARDS[board];
-  const rows = S.members.map((m) => ({ m, s: status(m.username), total: coveredDays(S.days[m.username] || {}, []).workouts.size }))
-    .sort((a, b) => score(b) - score(a) || b.s.current - a.s.current || b.s.best - a.s.best);
-  const headline = me.todayDone ? "Done for today 🔥" : me.off ? "On time off today" : me.pending ? "Waiting for approval" : me.atRisk ? "Your streak ends at midnight" : me.current ? `Post today or use a rest day` : "Post today to start a streak";
-  // podium: 2nd, 1st, 3rd from left to right; everyone else in a list underneath
-  const top = rows.slice(0, 3), rest = rows.slice(3);
-  const place = (r, i) => !r ? "" : `<button class="pod p${i + 1} ${r.s.state}" data-who="${esc(r.m.username)}" aria-label="${i + 1}${["st", "nd", "rd"][i]}: ${esc(r.m.name)}, ${score(r)} ${bWord}">
-      ${i === 0 ? '<span class="crown" aria-hidden="true">👑</span>' : ""}${avatar(r.m.username, "pa")}
-      <b class="pn">${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
-      <span class="pstreak ${board}">${ic(bIcon)}${score(r)}</span>
-      <span class="block"><span class="pl">${i + 1}</span><small class="st ${board === "now" ? r.s.state : ""}">${board === "now" ? stateLine(r.s) : board === "best" ? (r.s.best && r.s.best === r.s.current ? "Going now 🔥" : `Now ${r.s.current}`) : `${r.total} day${r.total === 1 ? "" : "s"}`}</small></span>
-    </button>`;
-  return `
-  <h2 class="lbl">Leaderboard</h2>
-  <div class="seg" role="group" aria-label="Leaderboard" style="margin:0 0 14px">${Object.entries(BOARDS).map(([k, [l]]) => `<button class="${board === k ? "on" : ""}" data-x="board" data-b="${k}" aria-pressed="${board === k}">${l}</button>`).join("")}</div>
-  <section class="podium">${place(top[1], 1)}${place(top[0], 0)}${place(top[2], 2)}</section>
-  ${board === "now" && top.some((r) => r.s.atRisk && r.m.username !== S.me.username) ? `<div class="row" style="justify-content:center;gap:8px;margin-top:10px">${top.filter((r) => r.s.atRisk && r.m.username !== S.me.username).map((r) => `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge ${esc(r.m.name)}</button>`).join("")}</div>` : ""}
-  ${rest.length ? `<div class="card board" style="margin-top:12px">${rest.map((r, i) => `<div class="r">
-    <span class="pos">${i + 4}</span><button class="who" data-who="${esc(r.m.username)}">${avatar(r.m.username)}<span><b>${esc(r.m.username === S.me.username ? "You" : r.m.name)}</b>
-      <small class="st ${board === "now" ? r.s.state : ""}">${board === "now" ? stateLine(r.s) : board === "best" ? `Now ${r.s.current}` : "workouts"}</small></span></button>
-    ${board === "now" && r.s.atRisk && r.m.username !== S.me.username ? `<button class="btn sm pri" data-nudge="${esc(r.m.username)}">Nudge</button>` : ""}
-    <span class="num ${score(r) ? "" : "cold"}">${ic(bIcon)}${score(r)}</span>
-  </div>`).join("")}</div>` : ""}
-  <h2 class="lbl">You</h2>
-  <section class="card mine ${me.atRisk ? "risk" : ""}">
-    <div class="row sp"><div class="mbig">${ic("flame")}<b>${me.current}</b><span class="mute">day streak<br>best ${me.best}</span></div><h3 class="mhead">${headline}</h3></div>
-    ${weekStrip(S.me.username)}
-    <p class="mute small" style="text-align:center">${me.restLeft} of ${S.cfg.restDays} rest days left this week</p>
-    ${saveAvailable() ? `<p style="text-align:center;margin-top:6px"><button class="linkbtn" data-x="newSave">Missed a day? Ask for a streak save</button></p>` : ""}
-  </section>
-  <div class="card squad"><div class="row sp"><div><small class="mute">Squad streak</small><div class="sq">${ic("flame")}<b>${S.group.current}</b><span class="mute">day${S.group.current === 1 ? "" : "s"}</span></div></div><span class="mute small">Best ${S.group.best}</span></div>
-    <p class="mute small">Days in a row that nobody has broken their streak.</p></div>
-  <div class="row sp lbl"><span>Squad goals</span><button class="btn sm" data-x="newGoal">${ic("plus")}New</button></div>
-  ${S.goals.length ? `<div class="stack" style="margin-top:0">${S.goals.map(goalCard).join("")}</div>` : `<p class="mute">Set a target for the whole squad, like 100 workouts this month.</p>`}
-  <div class="row sp lbl"><span>Challenges</span><button class="btn sm" data-x="newChallenge">${ic("plus")}New</button></div>
-  ${S.challenges.length ? `<div class="stack" style="margin-top:0">${S.challenges.map(challengeCard).join("")}</div>` : `<p class="mute">No challenges yet. Start one, like "most days in January".</p>`}
-  <div class="btns" style="margin-top:12px"><button class="btn full" data-go="rules">${ic("circle-help")}How streaks work</button></div>`;
-};
-function saveAvailable() {
-  const used = S.holidays.some((h) => h.user === S.me.username && h.kind === "save" && h.status !== "denied" && new Date(h.created).toISOString().slice(0, 7) === S.today.slice(0, 7));
-  return !used && saveDays().length > 0;
+// leaderboards: [label, score, what the number means]
+const BOARDS = { now: ["Current", (u) => status(u).current, "d"], best: ["Best ever", (u) => status(u).best, "d"], month: ["This month", monthOf, " days"], all: ["All time", totalOf, " total"] };
+const ranked = (f) => S.members.map((m) => m.username).sort((a, b) => f(b) - f(a) || status(b).current - status(a).current || status(b).best - status(a).best);
+// places gained or lost on the streak board since this time last week
+function moved(u) {
+  const then = addDays(S.today, -7), old = ranked((x) => streakOn(x, then)), d = old.indexOf(u) - ranked(BOARDS.now[1]).indexOf(u);
+  return d > 0 ? `<span class="up" aria-label="up ${d} since last week">▲${d}</span>` : d < 0 ? `<span class="down" aria-label="down ${-d} since last week">▼${-d}</span>` : '<span class="muted small" aria-hidden="true">–</span>';
 }
-// Only days where a save would actually bring the streak back.
-function saveDays() {
-  const u = S.me.username, mine = offOf(u), now = status(u).current;
-  const { workouts, holidays } = coveredDays(heldDays(u), mine), pend = new Set(mine.filter((h) => h.status === "pending").map((h) => h.from));
-  return [1, 2, 3].map((k) => addDays(S.today, -k)).filter((d) => !workouts.has(d) && !holidays.has(d) && !pend.has(d)
-    && streak(heldDays(u), [...mine, { status: "approved", from: d, to: d }], S.today, S.cfg.restDays).current > now);
+function setBoard(k) {
+  if (k === board) return; const ks = Object.keys(BOARDS), right = ks.indexOf(k) > ks.indexOf(board); board = k; render();
+  const r = $(".rswipe", app); if (!r) return; r.classList.remove("rinR", "rinL"); void r.offsetWidth; r.classList.add(right ? "rinR" : "rinL"); setTimeout(() => r.classList.remove("rinR", "rinL"), 760);
+}
+A.board = setBoard;
+VIEWS.streaks = () => {
+  const [, score, unit] = BOARDS[board], list = ranked(score), st = status(me()), risky = S.members.filter((m) => m.username !== me() && status(m.username).risk), keys = Object.keys(BOARDS);
+  const pod = (u, n) => {
+    if (!u) return '<span class="pod"></span>'; const [name, a, b, c] = MEDALS[n];
+    return `<button class="pod p${n}" data-a="user" data-v="${esc(u)}" aria-label="${n}: ${esc(nameOf(u))}, ${score(u)}${unit}">${n === 1 ? I.crown : ""}<span class="mring" style="background:conic-gradient(from 210deg,${a},${b},${c},${b},${a},${b},${c},${a})">${av(u)}<span class="rk" style="background:linear-gradient(160deg,${a},${b} 55%,${c})">${n}</span></span>
+      <b>${esc(nameOf(u))}</b><div class="sub small">${score(u)}${unit}</div><div class="blk" style="height:${[0, 100, 78, 64][n]}px;background:linear-gradient(180deg,${a},${b} 45%,${c});color:${n === 2 ? "#3c444c" : "#fff"}">${n}<span>${name}</span></div></button>`;
+  };
+  return `<h1 class="ptop">Rankings</h1>
+  <div class="rswipe"><div class="podium">${pod(list[1], 2)}${pod(list[0], 1)}${pod(list[2], 3)}</div>
+    ${list.length > 3 ? `<div class="card board">${list.slice(3).map((u, i) => `<button class="lrow ${u === me() ? "me" : ""}" data-a="user" data-v="${esc(u)}"><b class="pos">${i + 4}</b>${av(u)}<b class="sp">${esc(nameOf(u))}</b><b>${score(u)}${unit}</b>${board === "now" ? moved(u) : ""}</button>`).join("")}</div>` : ""}</div>
+  <div class="seg rseg" style="--n:${keys.length}"><i class="segind" style="transform:translateX(${keys.indexOf(board) * 100}%)"></i>${keys.map((k) => `<button class="${board === k ? "on" : ""}" data-a="board" data-v="${k}" aria-pressed="${board === k}"><span>${BOARDS[k][0]}</span></button>`).join("")}</div>
+  ${st.day === "q" ? '<div class="card row"><span class="tag pend">Flagged</span><div class="sp small">Someone flagged your post. It still counts unless another friend agrees.</div></div>' : ""}
+  ${risky.map((m) => `<div class="card row">${av(m.username)}<div class="sp"><b>${esc(m.name)}</b>'s streak ends at midnight<div class="sub small">${hoursLeft()}h left, no rest days</div></div><button class="btn sm" data-a="nudge" data-v="${esc(m.username)}">Nudge</button></div>`).join("")}
+  ${has("group") ? groupCard() : ""}${has("recap") ? recapPreview() : ""}
+  ${has("goals") ? `<div class="row head"><h2 class="sp">Group goals</h2><button class="btn sm ghost" data-a="newGoal">${at("plus", 16)} New</button></div>${S.goals.length ? S.goals.map(goalCard).join("") : '<div class="card quiet"><p class="sub">Set one target for everyone, like 100 sessions this month.</p></div>'}` : ""}
+  ${has("challenges") ? `<div class="row head"><h2 class="sp">Challenges</h2><button class="btn sm ghost" data-a="newChallenge">${at("plus", 16)} New</button></div>${S.challenges.length ? S.challenges.map(challengeCard).join("") : '<div class="card quiet"><p class="sub">No challenges yet. Start one, like “most days in January”.</p></div>'}` : ""}
+  ${has("awards") ? awardsCard() : ""}
+  <button class="hlink mid" data-a="go" data-v="rules">How streaks work</button>`;
+};
+function groupCard() {
+  const us = S.members.map((m) => m.username), out = us.filter((u) => status(u).day === "n"), done = us.length - out.length, all = !out.length;
+  return `<div class="card gcard2"><div class="row high"><div class="sp"><div class="sub">${esc(group())} group streak</div><div class="streak"><span class="big">${S.group.current}</span><span class="unit">days</span></div>
+    <div class="row chipsr"><span class="chipm">Best ${S.group.best}</span><span class="chipm ${all ? "ok" : ""}">${done} of ${us.length} in today</span></div></div><div class="flamebox gbox">${I.group}</div></div>
+    <div class="gdots2">${us.map((u) => `<span class="${status(u).day === "n" ? "w" : ""}">${av(u)}${status(u).day === "n" ? "" : `<i class="gt">${I.check}</i>`}</span>`).join("")}</div>
+    <div class="prog"><i style="width:${Math.round((done / us.length) * 100)}%;background:var(--acc)"></i></div>
+    <div class="small">${all ? "<b>Everyone is in today.</b>" : `Waiting on <b>${esc(listNames(out).replace(/^You/, "you"))}</b>.`}</div><div class="sub small">The number of days in a row that nobody has broken their streak.</div></div>`;
 }
 function goalCard(g) {
-  const total = S.members.reduce((a, m) => a + daysIn(S.days[m.username], g.from, g.to < S.today ? g.to : S.today), 0);
-  const pct = Math.min(100, (total / g.target) * 100), left = Math.round((Date.parse(g.to) - Date.parse(S.today)) / 864e5) + 1;
-  const canDel = g.by === S.me.username || S.me.role === "admin";
-  return `<article class="card goal ${total >= g.target ? "hit" : ""}" data-key="g-${g.id}">
-    <div class="row sp"><div><h3>${g.title ? esc(g.title) : `${g.target} workouts`}</h3><p class="mute small">${dayLabel(g.from)} to ${dayLabel(g.to)} · ${total >= g.target ? "Smashed it 🎯" : g.done ? "Finished" : left === 1 ? "Last day" : `${left} days left`}</p></div>
-    ${canDel && !g.done ? `<button class="iconbtn" data-x="delGoal" data-id="${g.id}" aria-label="Remove goal">${ic("trash-2")}</button>` : ""}</div>
-    <div class="gnum"><b>${total}</b><span class="mute">/ ${g.target} workouts</span></div>
-    <div class="pbar big"><i style="width:${pct}%"></i></div>
-    <div class="contrib">${S.members.map((m) => [m.username, daysIn(S.days[m.username], g.from, g.to < S.today ? g.to : S.today)]).sort((a, b) => b[1] - a[1]).map(([u, n]) => `<span>${avatar(u, "xs")}${n}</span>`).join("")}</div>
-  </article>`;
+  const n = (u) => daysIn(S.days[u], g.from, g.to < S.today ? g.to : S.today), us = S.members.map((m) => m.username), total = us.reduce((a, u) => a + n(u), 0), left = Math.round((Date.parse(g.to) - Date.parse(S.today)) / 864e5) + 1, hit = total >= g.target;
+  return `<article class="card" data-key="g-${g.id}"><div class="row high"><div class="sp"><b>${g.title ? esc(g.title) : plural(g.target, "session")}</b><div class="sub small">${dayLabel(g.from)} to ${dayLabel(g.to)} · ${hit ? "Smashed it 🎯" : g.done || left < 1 ? "Finished" : left === 1 ? "Last day" : `${left} days left`}</div></div>${(g.by === me() || isAdmin()) && !g.done ? `<button class="iconbtn flat" data-a="delGoal" data-v="${g.id}" aria-label="Remove goal">${ic("trash-2", 17)}</button>` : ""}</div>
+    <div class="streak"><span class="big mid2">${total}</span><span class="unit">of ${g.target} sessions</span></div><div class="prog tall"><i style="width:${Math.min(100, (total / g.target) * 100)}%;background:${hit ? "#22A65A" : "var(--acc)"}"></i></div>
+    <div class="row chipsr">${us.sort((a, b) => n(b) - n(a)).map((u) => `<span class="contrib">${av(u, "mini2")}<b>${n(u)}</b></span>`).join("")}</div></article>`;
 }
 function challengeCard(c) {
-  const us = S.members.map((m) => m.username);
-  const rows = (c.done && c.rows) ? c.rows : us.map((u) => ({ user: u, days: daysIn(S.days[u], c.from, c.to < S.today ? c.to : S.today) })).sort((a, b) => b.days - a.days);
-  const max = c.type === "target" ? c.target : Math.max(1, ...rows.map((r) => r.days));
-  const left = Math.round((Date.parse(c.to) - Date.parse(S.today)) / 864e5) + 1;
-  const when = c.done ? "Finished" : c.from > S.today ? `Starts ${dayLabel(c.from)}` : left === 1 ? "Last day" : `${left} days left`;
-  const canDel = c.by === S.me.username || S.me.role === "admin";
-  return `<article class="card chal" data-key="c-${c.id}">
-    <div class="row sp"><div><h3>${esc(c.title)}</h3><p class="mute small">${c.type === "target" ? `Train ${c.target} days` : "Most training days wins"} · ${dayLabel(c.from)} to ${dayLabel(c.to)} · ${when}</p></div>
-    ${canDel && !c.done ? `<button class="iconbtn" data-x="delChallenge" data-id="${c.id}" aria-label="Remove challenge">${ic("trash-2")}</button>` : ""}</div>
-    ${c.done ? `<p class="won">${c.winners && c.winners.length ? `🥇 ${c.winners.map((u) => esc(nameOf(u))).join(", ")}` : "Nobody made it this time"}</p>` : ""}
-    <div class="prog">${rows.map((r) => `<div class="pr">${avatar(r.user, "s")}<div class="pbar"><i style="width:${Math.min(100, (r.days / max) * 100)}%"></i></div><b>${r.days}${c.type === "target" ? "/" + c.target : ""}</b></div>`).join("")}</div>
-  </article>`;
+  const rows = c.done && c.rows ? c.rows : S.members.map((m) => ({ user: m.username, days: daysIn(S.days[m.username], c.from, c.to < S.today ? c.to : S.today) })).sort((a, b) => b.days - a.days), max = c.type === "target" ? c.target : Math.max(1, ...rows.map((r) => r.days)), left = Math.round((Date.parse(c.to) - Date.parse(S.today)) / 864e5) + 1;
+  return `<article class="card" data-key="c-${c.id}"><div class="row high"><div class="sp"><b>${esc(c.title)}</b><div class="sub small">${c.type === "target" ? `Train ${plural(c.target, "day")}` : "Most days wins"} · ${c.done || left < 1 ? "Finished" : c.from > S.today ? `Starts ${dayLabel(c.from)}` : left === 1 ? "Last day" : `${left} days left`}</div></div>${(c.by === me() || isAdmin()) && !c.done ? `<button class="iconbtn flat" data-a="delChallenge" data-v="${c.id}" aria-label="Remove challenge">${ic("trash-2", 17)}</button>` : ""}</div>
+    ${c.done ? `<div class="won">${c.winners && c.winners.length ? `🥇 ${esc(listNames(c.winners))}` : "Nobody made it this time"}</div>` : ""}
+    ${rows.map((r) => `<div class="row bar1">${av(r.user, "mini2")}<div class="sp prog"><i style="width:${Math.min(100, (r.days / max) * 100)}%;background:var(--acc)"></i></div><b>${r.days}${c.type === "target" ? "/" + c.target : ""}</b></div>`).join("")}</article>`;
 }
-VIEWS.rules = () => `
-  <button class="btn ghost sm back" data-go="streaks">${ic("chevron-left")}Back</button>
-  <h2 class="lbl">How streaks work</h2>
-  <div class="card rules">
-    <h3>Streaks</h3><p>Your streak is the number of days in a row you trained (an approved post), took a rest day or had approved time off. A day with none of these resets it to 0. Days run midnight to midnight, UK time. A streak starts with a workout, so time off can protect one but can't start one.</p>
-    <h3>Rest days</h3><p>Up to ${S.cfg.restDays} rest days a week, Monday to Sunday. They're used automatically: if you don't post, a rest day is used. Unused rest days don't carry over, and missing a day once they've run out breaks the streak.</p>
-    <h3>Posts</h3><p>Live camera photos only, no uploads from your gallery. The app stamps the date and time on the photo. Adding a caption and workout type is optional. One post counts per day; extra posts just show in the feed. ${S.cfg.need ? `A post needs ${S.cfg.need} approval${S.cfg.need > 1 ? "s" : ""} from the group. While it's waiting for votes your streak is held, so you won't lose it because everyone was asleep.` : ""} No signal? Take the photo anyway: it's saved on your phone and posts itself. It counts for the day you took it if it arrives by 3am.</p>
-    <h3>Warnings</h3><p>At 6pm and 10pm if your streak ends at midnight, when you've used your last rest day, and when your time off is ending. Friends get a heads-up when your streak is at risk so they can nudge you. You can turn each one off in Me, and there's a daily summary if you want it.</p>
-    <h3>Badges and challenges</h3><p>Badges for your first post, 7, 30, 100 and 365-day streaks, 25 and 100 workouts, topping the month and winning challenges. Everyone sees a card in the feed when you earn one. Anyone can start a challenge, either most training days in a period or a target everyone tries to hit. The squad streak counts the days in a row that everyone's streak stayed alive. Anyone new counts from their first post, so joining never resets it. Every Sunday at 8pm there's a recap of the week.</p>
-    <h3>Streak saves</h3><p>Once a month you can ask the squad to save one missed day from the last 3 days. Like time off, it needs a majority yes within 48 hours.</p>
-    <h3>Training together</h3><p>Tag the friends you trained with. Once they confirm, the post counts for their streak too. After a planned session the organiser marks who turned up.</p>
-    <h3>Stories</h3><p>Tap someone's ring to see every photo from their current streak. When a streak ends, its story disappears for everyone else but stays on your own profile.</p>
-    <h3>Time off</h3><p>Ask for time off for illness, a holiday or an injury, from 1 to ${Math.min(14, S.cfg.maxHoliday)} days. It needs a majority yes vote from the rest of the group, and voting closes after 48 hours. Approved days protect your streak and don't use up rest days.</p>
-  </div>`;
+
+/* ---------- monthly awards ---------- */
+let awardTab = "last";
+const prevMonth = () => addDays(S.today.slice(0, 8) + "01", -1).slice(0, 7);
+const awardsFor = (month) => once("aw/" + month, () => { const c = S.cards.find((x) => x.kind === "awards" && x.month === month); return c ? c.awards : monthlyAwards({ month, today: S.today, users: S.members.map((m) => m.username), days: S.days, holidays: S.holidays, posts: S.workouts.filter((w) => w.date.startsWith(month)), restDays: S.cfg.restDays }); });
+function awardsCard() {
+  const last = awardTab === "last", list = awardsFor(last ? prevMonth() : S.today.slice(0, 7)), name = fmt(prevMonth() + "-15", { month: "long" });
+  return `<div class="card aw"><div class="row"><h2 class="sp">Monthly awards</h2>${last && list.length ? '<button class="hlink" data-a="reveal">Watch reveal</button>' : ""}</div>
+    <div class="seg"><button class="${last ? "on" : ""}" data-a="awardTab" data-v="last">${name} winners</button><button class="${last ? "" : "on"}" data-a="awardTab" data-v="now">This month so far</button></div>
+    ${list.length ? list.map((a) => `<button class="lrow awl" data-a="user" data-v="${esc(a.user)}">${awardIcon(a.k, 40)}<span><b>${AWARDS[a.k].t}</b><span class="sub small">${AWARDS[a.k].d}</span></span>${av(a.user)}<span class="aws"><b>${esc(nameOf(a.user))}</b><span class="sub small">${esc(a.stat)}</span></span></button>`).join("") : `<p class="sub quiet">${last ? `Nobody trained in ${name}, so there are no winners.` : "Nobody has trained this month yet."}</p>`}
+    <div class="sub small">${last ? "Announced on the 1st and posted to the feed." : "Leaders right now. Winners are announced on the 1st."}</div></div>`;
+}
+A.awardTab = (v) => { awardTab = v; render(); };
+const confetti = (n) => `<div class="confetti" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i style="left:${(i * 37) % 100}%;background:${["#FF6A2C", "#FFC371", "#4FD1C5", "#7F5AF0", "#E5397A", "#9CCBFF"][i % 6]};animation-delay:${(i % 9) * 0.12}s;animation-duration:${1.6 + (i % 5) * 0.25}s"></i>`).join("")}</div>`;
+A.reveal = (v) => {
+  const c = v && S.cards.find((x) => x.id === v), list = c ? c.awards : awardsFor(prevMonth()), label = c ? c.label : fmt(prevMonth() + "-15", { month: "long" });
+  overlay("unl", `${label} awards`, `${confetti(30)}<div class="unlbox"><div class="over">${esc(group())}</div><h1>${esc(label)} awards</h1>${list.map((a, i) => `<div class="awrow" style="animation-delay:${0.15 + i * 0.25}s">${awardIcon(a.k, 46)}<div class="sp"><span>${AWARDS[a.k].t}</span><b>${esc(nameOf(a.user))}</b></div>${av(a.user)}<small>${esc(a.stat)}</small></div>`).join("")}<button class="btn acc" data-close>Nice one</button></div>`);
+};
+
+/* ---------- full-screen slides: weekly recap and streak stories ---------- */
+function slides({ label, who: u, count, start = 0, auto, draw }) {
+  let i = start, timer = null, shut = false, t0 = 0, left = 0, close;
+  overlay("viewer", label, "", (v, c) => { close = c;
+    const show = (n) => { if (n >= count) return close(); i = Math.max(0, n); paint(); };
+    const stop = () => { clearTimeout(timer); if (t0) left -= Date.now() - t0; t0 = 0; }, play = () => { if (!auto || shut) return; v.classList.remove("wait"); t0 = Date.now(); clearTimeout(timer); timer = setTimeout(() => show(i + 1), left); };
+    function paint() {
+      stop(); left = 4500; const d = draw(i); v.classList.toggle("auto", !!auto); v.classList.toggle("wait", !!auto);
+      v.innerHTML = `<div class="bars">${Array.from({ length: count }, (_, k) => `<i class="${k < i || (k === i && !auto) ? "on" : k === i ? "now" : ""}"></i>`).join("")}</div><div class="row vhead"><button class="row sp" data-w>${av(u)}<span class="sp"><b>${esc(d.head)}</b><small>${d.sub}</small></span></button><button class="iconbtn glass" data-x aria-label="Close">${I.x}</button></div><div class="rbody">${d.body}</div>${d.end ? "" : `<button class="snav l" aria-label="Back"></button><button class="snav r" aria-label="Next"></button>`}`;
+      $("[data-x]", v).onclick = close; $("[data-w]", v).onclick = () => { close(); A.user(u); };
+      if (d.setup) d.setup(v, close);
+      let down = 0; for (const [s, n] of [[".snav.l", -1], [".snav.r", 1]]) { const b = $(s, v); if (!b) continue; b.onpointerdown = () => { down = Date.now(); v.classList.add("held"); stop(); }; b.onpointerup = b.onpointercancel = () => { v.classList.remove("held"); play(); }; b.onclick = () => { if (!down || Date.now() - down < 350) show(i + n); }; } // a long hold is a pause, not a tap
+      const img = $(".rbody > .photo img", v); if (!img || (img.complete && img.naturalWidth)) play(); else img.onload = img.onerror = play; // the timer waits for the photo
+    }
+    v.addEventListener("keydown", (e) => { if (e.key === "ArrowRight") show(i + 1); if (e.key === "ArrowLeft") show(i - 1); }); paint();
+  }, () => { shut = true; clearTimeout(timer); });
+}
+const slidePhoto = (p, tag, line) => `<div class="photo"><img src="/api/photo/${esc(p.photo)}" alt="${esc(p.activity || "Workout")}">${p.photo2 && has("dual") ? `<span class="inset"><img src="/api/photo/${esc(p.photo2)}" alt=""></span>` : ""}</div><div class="row vfoot"><b class="sp">${esc(line)}</b><span class="tag">${esc(tag)}</span></div>${p.pb ? `<div class="small">🏆 ${esc(pbText(p.pb))}</div>` : ""}${p.note ? `<div class="small vnote">${esc(p.note)}</div>` : ""}`;
+const myWeek = () => S.workouts.filter((w) => w.user === me() && w.date >= weekStart(S.today) && w.status !== "denied").sort((a, b) => a.created - b.created);
+const weekRange = () => `${fmt(weekStart(S.today), { day: "numeric", month: "short" })} to ${fmt(S.today, { day: "numeric", month: "short" })}`;
+function recapPreview() {
+  const ws = myWeek(), n = daysIn(S.days[me()], weekStart(S.today), S.today);
+  return `<button class="card recapc wide" data-a="recap"><div class="row"><div class="sp"><b>Your weekly recap</b><div class="sub small">${plural(n, "session")} this week · tap to watch</div></div><span class="tag">New</span></div>${ws.length ? `<div class="rgrid">${ws.slice(-5).map((w) => `<span class="photo"><img src="/api/photo/${esc(w.photo)}?s=1" alt="" loading="lazy"></span>`).join("")}</div>` : ""}</button>`;
+}
+A.recap = () => {
+  const ws = myWeek(), from = weekStart(S.today), n = (u) => daysIn(S.days[u], from, S.today), dots = weekDots(me()), rest = (dots.match(/class="wd r/g) || []).length, table = S.members.map((m) => m.username).sort((a, b) => n(b) - n(a) || status(b).current - status(a).current), shared = S.cards.some((c) => c.kind === "myweek" && c.user === me() && c.from === from);
+  slides({ label: "Weekly recap", who: me(), count: ws.length + 2, draw: (i) => {
+    const sub = `${i + 1} of ${ws.length + 2}`, head = "Weekly recap";
+    if (i === 0) return { head, sub, body: `<div class="rslide"><div class="over">${weekRange()}</div><div class="huge">Your week<br>in the gym</div><div class="rstats"><div><b>${n(me())}</b>${n(me()) === 1 ? "session" : "sessions"}</div><div><b>${rest}</b>${rest === 1 ? "rest day" : "rest days"}</div><div><b>${status(me()).current}</b>day streak</div></div><p class="over">Tap to see every snap</p></div>` };
+    if (i <= ws.length) return { head, sub, body: slidePhoto(ws[i - 1], ws[i - 1].activity || "Workout", dayLabel(ws[i - 1].date)) };
+    return { head, sub, end: true, body: `<div class="rslide"><div class="huge2">${esc(group())} this week</div>${table.map((u, k) => `<div class="row rtab"><b>${k + 1}</b>${av(u)}<b class="sp">${esc(nameOf(u))}</b><b>${plural(n(u), "session")}</b></div>`).join("")}<div class="rbtns">${ws.some((w) => w.status === "approved") ? `<button class="btn acc" data-share>${shared ? "Update your recap in the feed" : "Post recap to the feed"}</button>` : ""}<button class="btn white" data-x2>Done</button></div></div>`,
+      setup: (v, close) => { $("[data-x2]", v).onclick = close; const b = $("[data-share]", v); if (b) b.onclick = async () => { b.disabled = true; try { await api("recap", { body: {} }); close(); toast("Recap posted", "Your friends can see it in the feed."); refresh(); } catch (e) { toast(e.message); b.disabled = false; } }; } };
+  } });
+};
+// Every photo from someone's current streak. Old ones only open for the person whose streak it was.
+A.story = async (v, b) => {
+  const [u, from] = v.split("|"); let r; b.classList.add("loading");
+  try { r = await api("story/" + encodeURIComponent(u) + (from ? "?from=" + from : "")); } catch (e) { return toast(e.message); } finally { b.classList.remove("loading"); }
+  if (!r.run || !r.posts.length) return go("u/" + u);
+  const t0 = Date.parse(r.run.from + "T12:00:00Z");
+  slides({ label: `${member(u).name}'s streak story`, who: u, count: r.posts.length, start: from ? 0 : r.posts.length - 1, auto: true, draw: (i) => {
+    const p = r.posts[i], day = Math.round((Date.parse(p.date + "T12:00:00Z") - t0) / 864e5) + 1; if (r.posts[i + 1]) new Image().src = `/api/photo/${r.posts[i + 1].photo}`;
+    return { head: member(u).name, sub: `${r.run.live ? "" : "Ended streak · "}Day ${day} of ${r.run.len}`, body: slidePhoto(p, p.activity || "Workout", dayLabel(p.date) + (p.user !== u ? ` with ${nameOf(p.user)}` : "")) };
+  } });
+};
 
 /* ---------- plans ---------- */
+const weekly = (e) => e.series && S.series.some((x) => x.id === e.series);
 function eventCard(e) {
-  const d = new Date(e.date + "T12:00:00Z"), R = e.responses || {};
-  const going = Object.entries(R).filter(([, x]) => x.r === "going").map(([u]) => u);
-  const no = Object.entries(R).filter(([, x]) => x.r === "no").map(([u]) => u);
-  const alts = Object.entries(R).filter(([, x]) => x.r === "alt");
-  const waiting = S.members.filter((m) => !R[m.username]).map((m) => m.username);
-  const mine = R[S.me.username], canMove = e.by === S.me.username || S.me.role === "admin", past = started(e);
-  return `<article class="card ev-card" data-key="e-${e.id}">
-    <div class="ev">
-      <div class="dateblk"><div class="m">${d.toLocaleDateString("en-GB", { month: "short", timeZone: "UTC" })}</div><div class="dd">${d.getUTCDate()}</div><div class="wd2">${d.toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })}</div></div>
-      <div><h3>${esc(e.activity)}${e.series && S.series.some((x) => x.id === e.series) ? ` <span class="chip">${ic("repeat")}Every ${new Date(e.date + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })}</span>` : ""}</h3>
-        <p class="mute">${[e.time && esc(e.time), e.place && esc(e.place), "by " + esc(nameOf(e.by))].filter(Boolean).join(" · ")}</p>
-        ${e.note ? `<p class="cap">${esc(e.note)}</p>` : ""}
-        <div class="faces">${going.map((u) => `<span class="face y" title="${esc(nameOf(u))} is in">${avatar(u, "s")}</span>`).join("")}${no.map((u) => `<span class="face n" title="${esc(nameOf(u))} can't go">${avatar(u, "s")}</span>`).join("")}
-          ${waiting.length && !past ? `<span class="mute small">${waiting.length} not replied</span>` : ""}</div>
-      </div>
-    </div>
-    ${alts.map(([u, x]) => `<div class="alt"><span>${ic("repeat")} <b>${esc(nameOf(u))}</b> ${u === S.me.username ? "suggested" : "suggests"} ${dayLabel(x.date)}${x.time ? " " + esc(x.time) : ""}${x.note ? ": " + esc(x.note) : ""}</span>${canMove && !past ? `<button class="btn sm" data-ev="move|${e.id}|${x.date}|${esc(x.time || "")}">Move</button>` : ""}</div>`).join("")}
-    ${e.attended ? `<p class="att">${ic("check")} Turned up: ${e.attended.length ? e.attended.map((u) => esc(nameOf(u))).join(", ") : "nobody"}${Object.entries(R).filter(([u, x]) => x.r === "going" && !e.attended.includes(u)).length ? `<br><span class="noshow">Said they'd come: ${Object.entries(R).filter(([u, x]) => x.r === "going" && !e.attended.includes(u)).map(([u]) => esc(nameOf(u))).join(", ")}</span>` : ""}</p>` : ""}
-    ${canMove && e.date <= S.today ? `<button class="btn sm" data-att="${e.id}" style="margin-top:10px">${ic("users")}${e.attended ? "Edit who turned up" : "Who turned up?"}</button>` : ""}
-    ${past ? "" : `<div class="seg" role="group" aria-label="Your answer">
-      <button class="${mine && mine.r === "going" ? "on y" : ""}" data-ev="going|${e.id}">I'm in</button>
-      <button class="${mine && mine.r === "alt" ? "on" : ""}" data-ev="alt|${e.id}">Other time</button>
-      <button class="${mine && mine.r === "no" ? "on n" : ""}" data-ev="no|${e.id}">Can't go</button></div>`}
-    ${!past && mine && mine.r === "going" ? `<a class="linkbtn cal" href="/api/events/${e.id}/calendar" target="_blank" rel="noopener">${ic("calendar-plus")}Add to calendar</a>` : ""}
-    ${canMove && !past ? `<div class="row" style="margin-top:6px"><button class="btn ghost sm" data-ev="cancel|${e.id}">${ic("trash-2")}Cancel${e.series && S.series.some((x) => x.id === e.series) ? " this week" : ""}</button>${e.series && S.series.some((x) => x.id === e.series) ? `<button class="btn ghost sm" data-x="stopSeries" data-id="${e.series}">Stop repeating</button>` : ""}</div>` : ""}
-  </article>`;
+  const R = e.responses || {}, by = (r) => Object.entries(R).filter(([, x]) => x.r === r), going = by("going").map(([u]) => u), no = by("no").map(([u]) => u), wait = S.members.filter((m) => !R[m.username]).length, mine = R[me()], can = e.by === me() || isAdmin(), past = started(e), missed = e.attended ? going.filter((u) => !e.attended.includes(u)) : [];
+  return `<article class="card" data-key="e-${e.id}"><div class="row high"><div class="dateb"><span>${fmt(e.date, { month: "short" })}</span><b>${+e.date.slice(8)}</b><span>${fmt(e.date, { weekday: "short" })}</span></div>
+      <div class="sp"><b class="evt">${esc(e.activity)}</b>${weekly(e) ? ` <span class="tag">Every ${fmt(e.date, { weekday: "short" })}</span>` : ""}<div class="sub small">${[e.time, e.place, "by " + nameOf(e.by)].filter(Boolean).map(esc).join(" · ")}</div>${e.note ? `<div class="cap small">${esc(e.note)}</div>` : ""}
+      <div class="faces">${going.map((u) => `<span class="fy" title="${esc(nameOf(u))}: in">${av(u, "mini2")}</span>`).join("")}${no.map((u) => `<span class="fn" title="${esc(nameOf(u))}: can't go">${av(u, "mini2")}</span>`).join("")}${wait && !past ? `<span class="sub small">${wait} not replied</span>` : ""}</div></div></div>
+    ${by("alt").map(([u, x]) => `<div class="inner row small"><span class="sp"><b>${esc(nameOf(u))}</b> ${u === me() ? "suggested" : "suggests"} ${dayLabel(x.date)}${x.time ? " " + esc(x.time) : ""}${x.note ? `: ${esc(x.note)}` : ""}</span>${can && !past ? `<button class="btn sm" data-a="moveEvent" data-v="${e.id}|${x.date}|${esc(x.time || "")}">Move</button>` : ""}</div>`).join("")}
+    ${e.attended ? `<div class="small turn"><b>Turned up:</b> ${esc(e.attended.length ? listNames(e.attended) : "nobody")}${missed.length ? `<br><span class="down">Said they'd come: ${esc(listNames(missed))}</span>` : ""}</div>` : ""}
+    ${past ? "" : `<div class="seg ans" role="group" aria-label="Your answer">${[["going", "I'm in"], ["alt", "Other time"], ["no", "Can't go"]].map(([r, l]) => `<button class="${mine && mine.r === r ? "on " + r : ""}" data-a="answer" data-v="${e.id}|${r}" aria-pressed="${!!(mine && mine.r === r)}">${l}</button>`).join("")}</div>`}
+    <div class="row links">${!past && mine && mine.r === "going" ? `<a class="hlink" href="/api/events/${e.id}/calendar" target="_blank" rel="noopener">Add to calendar</a>` : ""}${can && e.date <= S.today ? `<button class="hlink" data-a="attend" data-v="${e.id}">${e.attended ? "Edit who turned up" : "Who turned up?"}</button>` : ""}${can && !past ? `<button class="hlink" data-a="cancelEvent" data-v="${e.id}">Cancel${weekly(e) ? " this week" : ""}</button>${weekly(e) ? `<button class="hlink" data-a="stopSeries" data-v="${e.series}">Stop repeating</button>` : ""}` : ""}</div></article>`;
 }
 function pollCard(p) {
-  const counts = p.options.map((_, i) => Object.values(p.votes).filter((v) => v === i).length), total = counts.reduce((a, b) => a + b, 0);
-  const mine = p.votes[S.me.username], closed = p.closed || Date.now() > p.closes, mineOwn = p.by === S.me.username || S.me.role === "admin";
-  const win = Math.max(...counts);
-  return `<article class="card poll" data-key="p-${p.id}">
-    <p class="mute small">${ic("activity")} Poll by ${esc(nameOf(p.by))} · ${closed ? "Closed" : `${Math.max(1, Math.round((p.closes - Date.now()) / 3600e3))}h left`}</p>
-    <h3>${esc(p.question)}</h3>
-    <div class="opts2">${p.options.map((o, i) => `<button class="popt ${mine === i ? "on" : ""} ${closed && counts[i] === win && win > 0 ? "win" : ""}" ${closed ? "disabled" : `data-pollv="${p.id}|${i}"`} aria-pressed="${mine === i}">
-      <i style="width:${total ? (counts[i] / total) * 100 : 0}%"></i><span>${esc(o)}</span><b>${counts[i]}</b></button>`).join("")}</div>
-    <p class="mute small">${total} of ${S.members.length} voted${Object.keys(p.votes).length ? ": " + Object.keys(p.votes).map((u) => esc(nameOf(u))).join(", ") : ""}</p>
-    ${mineOwn ? `<div class="row" style="margin-top:6px">${!closed ? `<button class="btn ghost sm" data-x="closePoll" data-id="${p.id}">Close poll</button>` : ""}<button class="btn ghost sm" data-x="planFromPoll" data-id="${p.id}">Make it a plan</button><button class="iconbtn" data-x="delPoll" data-id="${p.id}" aria-label="Delete poll">${ic("trash-2")}</button></div>` : ""}
-  </article>`;
+  const n = p.options.map((_, i) => Object.values(p.votes).filter((v) => v === i).length), total = n.reduce((a, b) => a + b, 0), mine = p.votes[me()], shut = p.closed || Date.now() > p.closes, best = Math.max(...n);
+  return `<article class="card" data-key="p-${p.id}"><div class="row">${av(p.by)}<div class="sp"><b>${esc(p.question)}</b><div class="sub small">Poll by ${esc(nameOf(p.by) === "You" ? "you" : nameOf(p.by))} · ${shut ? "closed" : `${Math.max(1, Math.round((p.closes - Date.now()) / 3600e3))}h left`}</div></div></div>
+    <div class="opts">${p.options.map((o, i) => `<button class="popt ${mine === i ? "on" : ""} ${shut && best && n[i] === best ? "win" : ""}" ${shut ? "disabled" : `data-a="pollVote" data-v="${p.id}|${i}"`} aria-pressed="${mine === i}"><i style="width:${total ? (n[i] / total) * 100 : 0}%"></i><span class="sp">${esc(o)}</span><b>${n[i]}</b></button>`).join("")}</div>
+    <div class="sub small">${total} of ${S.members.length} voted${total ? `: ${esc(listNames(Object.keys(p.votes)))}` : ""}</div>
+    ${p.by === me() || isAdmin() ? `<div class="row links">${has("plans") ? `<button class="hlink" data-a="planFromPoll" data-v="${p.id}">Make it a plan</button>` : ""}${shut ? "" : `<button class="hlink" data-a="closePoll" data-v="${p.id}">Close poll</button>`}<button class="hlink" data-a="delPoll" data-v="${p.id}">Delete</button></div>` : ""}</article>`;
 }
 VIEWS.plans = () => {
   const up = S.events.filter((e) => e.date >= S.today), past = S.events.filter((e) => e.date < S.today).reverse();
-  return `
-  <div class="row sp" style="margin-top:16px"><h2>Plans</h2><div class="row"><button class="btn sm" data-x="newPoll">Poll</button><button class="btn pri sm" data-x="newEvent">${ic("plus")}Suggest</button></div></div>
-  ${S.polls.length ? `<div class="stack">${S.polls.map(pollCard).join("")}</div>` : ""}
-  ${up.length ? `<div class="stack">${up.map(eventCard).join("")}</div>` : `<div class="empty">${ic("calendar-days")}<h3>Nothing planned</h3><p class="mute">Suggest a session and see who's in.</p></div>`}
-  ${past.length ? `<details style="margin-top:16px"><summary>Past (${past.length})</summary><div class="stack">${past.map(eventCard).join("")}</div></details>` : ""}`;
+  if (!has("plans") && !has("polls")) return `<h1 class="ptop">Plans</h1><div class="card quiet"><b>Plans are switched off</b><p class="sub">Your group admin can turn them back on.</p></div>`;
+  return `<div class="row ptop"><h1 class="sp">Plans</h1>${has("polls") ? '<button class="btn sm ghost" data-a="newPoll">New poll</button>' : ""}${has("plans") ? `<button class="btn sm acc" data-a="newEvent">${at("plus", 16)} Session</button>` : ""}</div>
+  ${has("polls") ? S.polls.map(pollCard).join("") : ""}
+  ${has("plans") ? `${up.length ? up.map(eventCard).join("") : `<div class="card quiet"><b>Nothing planned</b><p class="sub">Suggest a session and see who's in.</p><button class="btn" data-a="newEvent">Suggest a session</button></div>`}${past.length ? `<details class="past" data-key="past"><summary>Past sessions (${past.length})</summary>${past.map(eventCard).join("")}</details>` : ""}` : ""}`;
 };
+A.answer = async (v) => {
+  const [id, r] = v.split("|"), e = S.events.find((x) => x.id === id); if (!e) return; if (r === "alt") return openAlt(e);
+  const was = e.responses || {}, next = was[me()] && was[me()].r === r ? null : r; e.responses = { ...was }; if (next) e.responses[me()] = { r: next, at: Date.now() }; else delete e.responses[me()];
+  buzz(); edits++; changed(); render();
+  try { Object.assign(e, (await api(`events/${id}/respond`, { body: { r: next } })).event); edits++; } catch (err) { e.responses = was; toast(err.message); } changed(); render();
+};
+A.moveEvent = async (v, b) => { const [id, date, time] = v.split("|"); if (await ask({ title: `Move to ${dayLabel(date)}${time ? " at " + time : ""}?`, body: "Everyone gets asked again.", ok: "Move it" })) act(b, () => api(`events/${id}/move`, { body: { date, time } }), "Moved"); };
+A.cancelEvent = async (v, b) => { const e = S.events.find((x) => x.id === v); if (e && await ask({ title: `Cancel ${e.activity}?`, body: "Anyone who said yes gets told.", ok: "Cancel it", danger: true })) act(b, () => api("events/" + v, { method: "DELETE" }), "Cancelled"); };
+A.stopSeries = async (v, b) => { if (await ask({ title: "Stop repeating every week?", body: "This week's session stays.", ok: "Stop repeating" })) act(b, () => api(`series/${v}/stop`, { body: {} }), "Stopped repeating"); };
+A.pollVote = async (v) => { const [id, i] = v.split("|"), p = S.polls.find((x) => x.id === id); if (!p) return; const was = p.votes, n = was[me()] === +i ? null : +i; p.votes = { ...was }; if (n === null) delete p.votes[me()]; else p.votes[me()] = n; buzz(); edits++; render(); try { Object.assign(p, (await api(`polls/${id}/vote`, { body: { i: n } })).poll); edits++; } catch (e) { p.votes = was; toast(e.message); } render(); };
+A.closePoll = (v, b) => act(b, () => api(`polls/${v}/close`, { body: {} }), "Poll closed");
+const remover = (what, path) => async (v, b) => { if (await ask({ title: `Remove this ${what}?`, ok: "Remove", danger: true })) act(b, () => api(path + v, { method: "DELETE" }), "Removed"); };
+A.delPoll = remover("poll", "polls/"); A.delGoal = remover("group goal", "goals/"); A.delChallenge = remover("challenge", "challenges/");
+A.planFromPoll = (v) => { const p = S.polls.find((x) => x.id === v), n = p.options.map((_, i) => Object.values(p.votes).filter((x) => x === i).length); openEvent("", `${p.question} ${p.options[n.indexOf(Math.max(...n))]}`); };
 
-/* ---------- me, time off, admin ---------- */
-VIEWS.me = () => {
-  const p = S.push.prefs, pushOk = "serviceWorker" in navigator && "PushManager" in window;
-  const iosNotInstalled = ios() && !standalone(), on = pushOn();
-  const pend = S.holidays.filter((h) => h.user === S.me.username && h.status === "pending").length;
-  return `
-  <section class="me-hd"><button class="avedit" data-x="pickAvatar" aria-label="${S.me.avatar ? "Change" : "Add"} profile photo">${avatar(S.me.username, "l")}<span class="avcam">${ic("camera")}</span></button>
-    <div><h2>${esc(S.me.name)}</h2><p class="mute">@${esc(S.me.username)}</p>
-      <div class="row" style="gap:12px;margin-top:4px"><button class="linkbtn" data-x="pickAvatar">${S.me.avatar ? "Change photo" : "Add a profile photo"}</button>${S.me.avatar ? `<button class="linkbtn mute" data-x="removeAvatar">Remove</button>` : ""}</div></div>
-    <input type="file" id="avfile" accept="image/*" hidden></section>
-  <div class="card list">
-    <button class="li" data-x="myProfile"><span class="row">${ic("trophy")}Your stats and badges</span>${ic("chevron-left", "flip")}</button>
-    <button class="li" data-go="timeoff"><span class="row">${ic("plane")}Time off</span>${pend ? `<span class="chip wait">${pend} waiting</span>` : ic("chevron-left", "flip")}</button>
-    <button class="li" data-go="rules"><span class="row">${ic("circle-help")}How streaks work</span>${ic("chevron-left", "flip")}</button>
-    ${S.me.role === "admin" ? `<button class="li" data-go="admin"><span class="row">${ic("settings")}Admin</span>${ic("chevron-left", "flip")}</button>` : ""}
-  </div>
-  <h2 class="lbl">Appearance</h2>
-  <div class="seg" role="group" aria-label="Appearance" style="margin-top:0">${[["system", "Match phone"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<button class="${getTheme() === k ? "on" : ""}" data-x="theme" data-t="${k}" aria-pressed="${getTheme() === k}">${l}</button>`).join("")}</div>
-  <h2 class="lbl">Weights</h2>
-  <div class="seg" role="group" aria-label="Weights" style="margin-top:0">${[["kg", "Kilos (kg)"], ["lb", "Pounds (lb)"]].map(([k, l]) => `<button class="${units() === k ? "on" : ""}" data-x="units" data-u="${k}" aria-pressed="${units() === k}">${l}</button>`).join("")}</div>
-  <p class="mute small" style="margin-top:6px">PBs from everyone show in your choice.</p>
-  <h2 class="lbl">Notifications</h2>
-  <div class="card list">
-    ${iosNotInstalled ? `<button class="li" data-x="install"><span class="row">${ic("smartphone")}<span>Add to your Home Screen first<small class="mute" style="display:block">iPhones only allow notifications from there</small></span></span>${ic("chevron-left", "flip")}</button>` : !pushOk ? `<p class="mute" style="padding:12px 0">This browser can't show notifications.</p>` : `
-    <div class="li"><div><b>Notifications on this phone</b><div class="mute">Posts to approve, plans and the alerts below</div></div><button class="sw" role="switch" aria-checked="${on}" aria-label="Notifications on this phone" data-x="push"></button></div>
-    ${NOTIFS.map(([k, t, d]) => `<div class="li ${on ? "" : "dim"}"><div><b>${t}</b><div class="mute">${d}</div></div><button class="sw" role="switch" aria-checked="${!!p[k]}" aria-label="${t}" data-x="pref" data-k="${k}"></button></div>`).join("")}`}
-  </div>
-  <h2 class="lbl">Account</h2>
-  <div class="card">
-    <label class="f" for="nm">Display name</label><div class="row"><input class="in" id="nm" maxlength="30" value="${esc(S.me.name)}"><button class="btn" data-x="saveName">Save</button></div>
-    <details style="margin-top:12px"><summary>Change password</summary>
-      <div class="fld"><label class="f" for="pw0">Current password</label><input class="in" id="pw0" type="password" autocomplete="current-password"></div>
-      <div class="fld"><label class="f" for="pw1">New password (8+ characters)</label><input class="in" id="pw1" type="password" autocomplete="new-password"></div>
-      <button class="btn" data-x="savePw" style="margin-top:10px">Change password</button>
-    </details>
-  </div>
-  <button class="btn ghost full" data-x="logout" style="margin-top:16px">${ic("log-out")}Log out</button>`;
-};
-VIEWS.timeoff = () => {
-  const mine = S.holidays.filter((h) => h.user === S.me.username), rest = S.holidays.filter((h) => h.user !== S.me.username);
-  return `
-  <button class="btn ghost sm back" data-go="me">${ic("chevron-left")}Back</button>
-  <div class="row sp"><h2>Time off</h2><button class="btn pri sm" data-x="newTimeOff">${ic("plus")}Ask</button></div>
-  <p class="mute" style="margin-top:6px">Illness, holiday or injury, 1 to ${Math.min(14, S.cfg.maxHoliday)} days. Needs a majority yes within 48 hours. Approved days protect your streak and don't use rest days.</p>
-  <h2 class="lbl">Yours</h2>${mine.length ? `<div class="stack">${mine.map(timeOffCard).join("")}</div>` : `<p class="mute">None yet.</p>`}
-  <h2 class="lbl">Everyone else</h2>${rest.length ? `<div class="stack">${rest.map(timeOffCard).join("")}</div>` : `<p class="mute">None yet.</p>`}`;
-};
-let adminUsers = null, invites = null;
-VIEWS.admin = () => {
-  if (S.me.role !== "admin") return "";
-  if (!adminUsers) api("admin/users").then((d) => { adminUsers = d.users; if (tab === "admin") render(); }).catch((e) => toast(e.message));
-  if (!invites) { invites = []; api("admin/invites").then((d) => { invites = d.invites; if (tab === "admin") render(); }).catch(() => {}); }
-  const c = S.cfg;
-  return `
-  <button class="btn ghost sm back" data-go="me">${ic("chevron-left")}Back</button>
-  <h2 class="lbl">Members</h2>
-  <div class="card list">
-    ${(adminUsers || []).map((u) => `<div class="li" data-key="u-${esc(u.username)}-${u.role}-${!!u.disabled}"><div class="row">${avatar(u.username, "s")}<div><b>${esc(u.name)}</b> ${u.disabled ? '<span class="chip no">Disabled</span>' : ""}${u.role === "admin" ? '<span class="chip">Admin</span>' : ""}<div class="mute">@${esc(u.username)} · seen ${u.lastSeen ? (ago(u.lastSeen) === "now" ? "just now" : ago(u.lastSeen) + " ago") : "never"}</div></div></div>
-      ${u.username === S.me.username ? "" : `<select class="in mini" data-x="userAction" data-u="${esc(u.username)}" aria-label="Manage ${esc(u.name)}"><option value="">Manage</option><option value="reset">Reset password</option><option value="${u.disabled ? "enable" : "disable"}">${u.disabled ? "Enable" : "Disable"}</option><option value="${u.role === "admin" ? "member" : "admin"}">${u.role === "admin" ? "Remove admin" : "Make admin"}</option><option value="delete">Delete</option></select>`}</div>`).join("") || `<p class="mute">Loading…</p>`}
-  </div>
-  <h2 class="lbl">Invite link</h2>
-  <div class="card">
-    <p class="mute small">Send friends a link and they set up their own login. Links last 7 days.</p>
-    ${(invites || []).map((i) => `<div class="li"><span class="mute small">Expires ${new Date(i.exp).toLocaleDateString("en-GB", { day: "numeric", month: "short" })} · used ${i.used || 0}×</span><span class="row"><button class="btn sm" data-x="showInvite" data-t="${esc(i.token)}">Share</button><button class="btn sm ghost" data-x="revokeInvite" data-t="${esc(i.token)}">Turn off</button></span></div>`).join("")}
-    <button class="btn pri full" data-x="newInvite" style="margin-top:8px">${ic("plus")}Create invite link</button>
-  </div>
-  <details class="card" style="margin-top:12px"><summary>${ic("plus")}&nbsp;Add a member by hand</summary>
-    <div class="fld"><label class="f" for="au">Username (they log in with this)</label><input class="in" id="au" autocapitalize="none" autocomplete="off" placeholder="e.g. jamie"></div>
-    <div class="fld"><label class="f" for="an">Display name</label><input class="in" id="an" placeholder="Jamie"></div>
-    <div class="fld"><label class="f" for="ap">Password (8+ characters, they can change it)</label><input class="in" id="ap" autocomplete="off"></div>
-    <button class="btn pri" data-x="addUser" style="margin-top:12px">Add member</button>
-  </details>
-  <h2 class="lbl">Rules</h2>
-  <div class="card">
-    <div class="fld"><label class="f" for="cg">Group name</label><input class="in" id="cg" maxlength="30" value="${esc(c.groupName)}"></div>
-    <div class="grid2 fld">
-      <div><label class="f" for="cn">Approvals per post</label><input class="in" id="cn" type="number" min="0" max="10" value="${c.need}"></div>
-      <div><label class="f" for="cr">Rest days a week</label><input class="in" id="cr" type="number" min="0" max="6" value="${c.restDays}"></div>
-      <div><label class="f" for="cm">Longest time off</label><input class="in" id="cm" type="number" min="1" max="14" value="${Math.min(14, c.maxHoliday)}"></div>
-    </div>
-    <p class="mute" style="margin-top:10px">Time off always needs a majority of the group. 0 approvals means posts count straight away.</p>
-    <button class="btn pri" data-x="saveRules" style="margin-top:12px">Save rules</button>
-  </div>`;
-};
-
-/* ---------- actions ---------- */
-// Voting shows straight away; the server's answer then settles it.
-async function vote(b) {
-  const [kind, id, v] = b.dataset.vote.split("|"), path = (kind === "w" ? "workouts/" : "holidays/") + id + "/vote", me = S.me.username;
-  const it = (kind === "w" ? allWorkouts() : S.holidays).find((x) => x.id === id); if (!it) return;
-  const mine = (it.votes || {})[me];
-  const send = async (body) => {
-    const was = it.votes; it.votes = { ...(it.votes || {}) };
-    if (body.v) it.votes[me] = { ...body, at: Date.now() }; else delete it.votes[me];
-    buzz(); edits++; changed(); render();
-    try {
-      const r = await api(path, { body }), now = r.workout || r.holiday, before = it.status;
-      Object.assign(it, now); edits++;
-      if (kind === "w" && before !== now.status) {
-        const n = now.status === "approved" ? 1 : before === "approved" ? -1 : 0, d = { ...(S.days[it.user] || {}) };
-        d[it.date] = Math.max(0, (d[it.date] || 0) + n); S.days[it.user] = d;
-        if (now.status === "approved") toast(`Approved ${member(it.user).name}'s post`);
-      }
-      changed(); render(); refresh();
-    } catch (e) { it.votes = was; changed(); render(); toast(e.message); }
-  };
-  if (mine && mine.v === v) return send({ v: null });
-  if (v === "up") return send({ v: "up" });
-  const reason = await ask({ title: kind === "w" ? `Don't approve ${member(it.user).name}'s post?` : `Vote no to ${member(it.user).name}'s request?`, ok: kind === "w" ? "Don't approve" : "Vote no", danger: true, input: { placeholder: "Reason (optional, they'll see it)", label: "Reason" } });
-  if (reason !== null) send({ v: "down", reason });
-}
-async function pollVote(b) {
-  const [id, i] = b.dataset.pollv.split("|"), p = S.polls.find((x) => x.id === id), me = S.me.username; if (!p) return;
-  const was = p.votes, n = was[me] === +i ? null : +i;
-  p.votes = { ...was }; if (n === null) delete p.votes[me]; else p.votes[me] = n;
-  buzz(); edits++; render();
-  try { Object.assign(p, (await api(`polls/${id}/vote`, { body: { i: n } })).poll); edits++; render(); } catch (e) { p.votes = was; render(); toast(e.message); }
-}
-async function del(b) {
-  const [kind, id] = b.dataset.del.split("|");
-  if (!await ask(kind === "w" ? { title: "Delete this post?", body: "The photo goes too, and it stops counting towards the streak.", ok: "Delete", danger: true } : { title: "Remove this time off?", ok: "Remove", danger: true })) return;
-  await act(b, () => api((kind === "w" ? "workouts/" : "holidays/") + id, { method: "DELETE" }), "Deleted");
-  if (older.some((w) => w.id === id)) { older = older.filter((w) => w.id !== id); render(); }
-}
-async function evAction(b) {
-  const [a, id, date, time] = b.dataset.ev.split("|");
-  const e = S.events.find((x) => x.id === id), mine = e && (e.responses || {})[S.me.username];
-  if (!e) return;
-  if (a === "going" || a === "no") {
-    const me = S.me.username, was = e.responses || {}, r = mine && mine.r === a ? null : a;
-    e.responses = { ...was }; if (r) e.responses[me] = { r, at: Date.now() }; else delete e.responses[me];
-    buzz(); edits++; changed(); render();
-    try { Object.assign(e, (await api(`events/${id}/respond`, { body: { r } })).event); edits++; changed(); render(); } catch (err) { e.responses = was; changed(); render(); toast(err.message); }
-    return;
-  }
-  if (a === "move") { if (await ask({ title: `Move to ${dayLabel(date)}${time ? " at " + time : ""}?`, body: "Everyone gets asked again.", ok: "Move it" })) act(b, () => api(`events/${id}/move`, { body: { date, time } }), "Moved"); return; }
-  if (a === "cancel") { if (await ask({ title: `Cancel ${e.activity}?`, body: "Anyone who said yes gets told.", ok: "Cancel it", danger: true })) act(b, () => api(`events/${id}`, { method: "DELETE" }), "Cancelled"); return; }
-  if (a === "alt") sheet(`<h2>Another time</h2>
-    <div class="grid2"><div><label class="f" for="ad">Date</label><input class="in" id="ad" type="date" min="${S.today}" value="${e.date}"></div><div><label class="f" for="at">Time</label><input class="in" id="at" type="time" value="${esc(e.time || "")}"></div></div>
-    <div class="fld"><input class="in" id="anote" maxlength="200" placeholder="Note (optional)" aria-label="Note"></div>
-    <p class="err" id="aerr"></p><button class="btn pri full" id="asend">Send</button>`, (el, close) => {
-    $("#asend", el).onclick = async (ev) => {
-      const btn = ev.currentTarget; btn.disabled = true;
-      try { await api(`events/${id}/respond`, { body: { r: "alt", date: $("#ad", el).value, time: $("#at", el).value, note: $("#anote", el).value } }); close(); toast("Sent"); await load(); }
-      catch (err) { $("#aerr", el).textContent = err.message; btn.disabled = false; }
-    };
+/* ---------- forms in sheets ---------- */
+const field = (id, label, attrs = "", cls = "") => `<label class="field ${cls}"><span>${label}</span><input id="${id}" ${attrs}></label>`;
+const toggle = (a, v, label, sub, on, cls = "") => `<button type="button" class="srow ${cls}" data-a="${a}" data-v="${v}" role="switch" aria-checked="${!!on}"><span class="sp">${label}${sub ? `<div class="sub small">${sub}</div>` : ""}</span><span class="tog ${on ? "on" : ""}"></span></button>`;
+// Opens a form in a sheet. `read` returns what to send; the sheet closes once the server has it.
+function form({ title, intro = "", body, ok, send, done, setup }) {
+  sheet(`<h2>${title}</h2>${intro ? `<p class="sub">${intro}</p>` : ""}${body}<p class="err" role="alert"></p><button class="btn acc" data-send>${ok}</button>`, (el, close) => {
+    if (setup) setup(el);
+    $("[data-send]", el).onclick = async (e) => { const b = e.currentTarget; b.disabled = true; try { await send(el); close(); toast(...[].concat(done)); await load(); } catch (err) { $(".err", el).textContent = err.message; b.disabled = false; } };
   });
 }
-function heatmap(u) {
-  const { workouts, holidays } = coveredDays(S.days[u] || {}, S.holidays.filter((h) => h.user === u));
-  const end = addDays(weekStart(S.today), 6), start = addDays(weekStart(S.today), -7 * 25);
-  let cells = "";
-  for (let d = start; d <= end; d = addDays(d, 1)) cells += `<i class="${workouts.has(d) ? "w" : holidays.has(d) ? "h" : ""} ${d > S.today ? "f" : ""}" title="${d}"></i>`;
-  return `<div class="heat" aria-label="Training over the last 6 months">${cells}</div>`;
+const pick = (el, sel, fn) => $$(sel, el).forEach((b) => { b.onclick = () => { $$(sel, el).forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); }); fn(b.dataset.k); }; });
+const chips = (list, on, icons) => `<div class="chips">${list.map(([k, l, i]) => `<button type="button" class="chip ${k === on ? "on" : ""}" data-k="${esc(k)}" aria-pressed="${k === on}">${icons && i ? ic(i, 15) + " " : ""}${esc(l)}</button>`).join("")}</div>`;
+const val = (el, id) => $("#" + id, el).value;
+const monthEndOf = (d) => { const x = new Date(d.slice(0, 8) + "01T12:00:00Z"); x.setUTCMonth(x.getUTCMonth() + 1); x.setUTCDate(0); return x.toISOString().slice(0, 10); };
+function openAlt(e) {
+  form({ title: "Another time", body: `<div class="row two">${field("ad", "Date", `type="date" min="${S.today}" value="${e.date}"`)}${field("at", "Time", `type="time" value="${esc(e.time || "")}"`)}</div>${field("an", "Note (optional)", 'maxlength="200"')}`, ok: "Suggest it", done: "Sent",
+    send: (el) => api(`events/${e.id}/respond`, { body: { r: "alt", date: val(el, "ad"), time: val(el, "at"), note: val(el, "an") } }) });
 }
-function openFriend(u) {
-  const m = member(u), s = status(u), me = u === S.me.username, days = S.days[u] || {};
-  const total = Object.values(days).filter((n) => n > 0).length, month = daysIn(days, S.today.slice(0, 7) + "-01", S.today);
-  const byMonth = {}; for (const d of Object.keys(days)) if (days[d] > 0) byMonth[d.slice(0, 7)] = (byMonth[d.slice(0, 7)] || 0) + 1;
-  const bestM = Object.entries(byMonth).sort((a, b) => b[1] - a[1])[0];
-  const earned = S.badges[u] || {}; let done = () => {};
-  sheet(`<div data-self="${esc(u)}"><div class="friend">${avatar(u, "l")}<h2>${esc(me ? m.name + " (you)" : m.name)}</h2>
-    <div class="big">${ic("flame")}<b>${s.current}</b></div><p class="mute">day streak · best ${s.best}</p>
-    ${weekStrip(u)}<p class="mute">${s.restLeft} of ${S.cfg.restDays} rest days left this week</p>
-    ${!me && s.atRisk ? `<p class="riskline">Their streak ends at midnight</p>` : ""}
-    ${!me ? `<button class="btn ${s.atRisk ? "pri" : ""} full" id="nudge">👊 Nudge ${esc(m.name)}</button>` : s.current ? `<button class="btn full" id="shareme">${ic("share")}Share your streak</button>` : ""}
-  </div>
-  <div id="fwait"></div>
-  <div class="pstats"><div><b>${total}</b><small>Workouts</small></div><div><b>${month}</b><small>This month</small></div><div><b>${bestM ? bestM[1] : 0}</b><small>${bestM ? "Best: " + new Date(bestM[0] + "-15").toLocaleDateString("en-GB", bestM[0].slice(0, 4) === S.today.slice(0, 4) ? { month: "short" } : { month: "short", year: "numeric" }) : "Best month"}</small></div><div><b id="fav">…</b><small>Favourite</small></div><div><b id="ses">…</b><small>Sessions</small></div><div><b id="pbn">…</b><small>PBs</small></div></div>
-  <div id="pblist"></div>
-  ${me ? `<h3 class="lbl">Your streak stories</h3><div id="runs"><p class="mute small">Loading…</p></div>` : ""}
-  <h3 class="lbl">Posts</h3><div id="fgrid"></div>
-  <h3 class="lbl">Last 6 months</h3>${heatmap(u)}
-  <h3 class="lbl">Badges</h3>
-  <div class="badges">${Object.entries(BADGES).map(([k, b]) => { const goal = b.streak || b.total, have = Math.min(goal, b.streak ? s.best : total); return `<div class="bdg ${earned[k] ? "on" : ""}"><span aria-hidden="true">${b.e}</span><small>${esc(b.t)}${earned[k] && earned[k].n > 1 ? ` ×${earned[k].n}` : ""}</small>${!earned[k] && goal ? `<div class="pbar" role="img" aria-label="${have} of ${goal}"><i style="width:${(have / goal) * 100}%"></i></div><em>${have}/${goal}</em>` : `<em>${earned[k] ? new Date(earned[k].at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "2-digit" }) : esc(b.d)}</em>`}</div>`; }).join("")}</div></div>`, (el, close) => {
-    // Posts and time off by this person, and which ones still need votes. Redrawn after every vote.
-    const paint = () => {
-      const posts = allWorkouts().filter((w) => w.user === u).sort((a, b) => b.created - a.created);
-      const offs = offOf(u).filter((h) => h.status === "pending" && Date.now() - h.created < 48 * 3600e3);
-      const waiting = [...posts.filter((w) => w.status === "pending"), ...offs];
-      const mineToDo = waiting.filter((x) => !(x.votes || {})[S.me.username]).length;
-      morph($("#fwait", el), !waiting.length ? "" : `<h3 class="lbl">${me ? "Waiting for votes" : mineToDo ? `Needs your vote · ${mineToDo}` : "Waiting for votes"}</h3>
-        <div class="stack fwait" style="margin-top:0">${waiting.map((x) => x.photo ? post(x) : timeOffCard(x)).join("")}</div>`);
-      morph($("#fgrid", el), posts.length ? `<div class="pgrid">${posts.map((w) => `<button class="pg ${w.status}" data-key="g-${w.id}" data-post="w|${w.id}" aria-label="${esc(w.activity || "Workout")}, ${dayLabel(w.date)}, ${w.status === "pending" ? "waiting for votes" : w.status === "denied" ? "not approved" : "approved"}">
-          <img src="/api/photo/${esc(w.photo)}?s=1" alt="" loading="lazy">${w.status === "pending" ? `<span class="pgs">${ic("clock")}${me || (w.votes || {})[S.me.username] ? "Waiting" : "Vote"}</span>` : w.status === "denied" ? `<span class="pgs no">${ic("x")}</span>` : ""}${w.pb ? `<span class="pgpb">🏆</span>` : ""}</button>`).join("")}</div>
-        <p class="mute small" style="margin-top:6px">Posts from the last 2 months. Tap one to open it.</p>` : `<p class="mute small">No posts in the last 2 months.</p>`);
-    };
-    paint(); live.add(paint); done = () => live.delete(paint);
-    const sm = $("#shareme", el); if (sm) sm.onclick = () => shareStreak(sm);
-    if (!me && el.querySelector(".fwait")) setTimeout(() => el.querySelector("#fwait").scrollIntoView({ behavior: "smooth", block: "start" }), 350);
-    const n = $("#nudge", el); if (n) n.onclick = async () => { n.disabled = true; try { await api("nudge/" + u, { body: {} }); toast("Nudge sent 👊"); close(); } catch (e) { toast(e.message); n.disabled = false; } };
-    api("profile/" + encodeURIComponent(u)).then((p) => {
-      const f = Object.entries(p.types).sort((a, b) => b[1] - a[1])[0]; $("#fav", el).textContent = f ? f[0] : "–";
-      $("#ses", el).textContent = p.sessions; $("#pbn", el).textContent = p.pbs.length;
-      if (p.pbs.length) $("#pblist", el).innerHTML = `<h3 class="lbl">Personal bests</h3><div class="card list">${p.pbs.map((x) => `<div class="li"><span>🏆 <b>${esc(pbText(x.pb))}</b></span><span class="mute small">${dayLabel(x.date)}</span></div>`).join("")}</div>`;
-    }).catch(() => { for (const x of ["#fav", "#ses", "#pbn"]) $(x, el).textContent = "–"; });
-    if (me) api("story/" + encodeURIComponent(u)).then((r) => {
-      $("#runs", el).innerHTML = r.runs.length ? `<p class="mute small" style="margin-bottom:8px">Only you can see stories from streaks that have ended.</p><div class="card list">${r.runs.map((x) => `<button class="li" data-run="${x.from}"><span class="row">${ic("flame")}<b>${x.len} days</b>${x.live ? ' <span class="chip ok">Live</span>' : ""}</span><span class="mute small">${dayLabel(x.from)} to ${x.live ? "now" : dayLabel(x.to)}</span></button>`).join("")}</div>` : `<p class="mute small">Your streaks of 2 days or more will appear here.</p>`;
-      el.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => openStory(u, b.dataset.run));
-    }).catch(() => { $("#runs", el).innerHTML = `<p class="mute small">Couldn't load these. Check your signal.</p>`; });
-  }, () => done());
+// your own saved activities, on top of the standard ones
+const ownActs = () => (S.me.acts || []).filter((x) => !TYPES.some(([n]) => n.toLowerCase() === x.toLowerCase()));
+const known = (t) => [...TYPES.map(([n]) => n), ...ownActs()].some((x) => x.toLowerCase() === t.toLowerCase());
+async function saveAct(t) { S.me.acts = (await api("me/acts", { body: { add: t } })).acts; toast(`${t} saved for next time`); }
+A.newEvent = () => openEvent(); A.newPoll = () => openPoll(); A.newGoal = () => openGoal(); A.newChallenge = () => openChallenge();
+function openEvent(prefill = "", note = "") {
+  let a = prefill ? "" : "Gym", weeklyOn = false;
+  form({ title: "Suggest a session", ok: "Send to the group", done: ["Sent to the group", "Everyone gets asked if they're in."],
+    body: `<div id="eacts"></div>${field("eo", "Or something else", `maxlength="30" placeholder="e.g. Padel" value="${esc(prefill)}"`)}<div id="esave"></div>
+      <div class="row two">${field("ed", "Date", `type="date" min="${S.today}" value="${addDays(S.today, 1)}"`)}${field("et", "Time", 'type="time" value="19:00"')}</div>${field("ep", "Where (optional)", 'maxlength="80"')}${field("en", "Note (optional)", `maxlength="280" value="${esc(note)}"`)}
+      <div class="card flush">${toggle("noop", "", "Repeat every week", "Same day and time, e.g. football every Tuesday", false)}</div><p class="sub small">Anyone who hasn't replied gets a reminder every hour until they do.</p>`,
+    setup: (el) => {
+      const list = () => [["Gym", "Gym"], ["Running", "Running"], ["Football", "Football"], ...ownActs().map((x) => [x, x])];
+      const paint = () => { $("#eacts", el).innerHTML = chips(list(), a) + (ownActs().includes(a) ? `<button type="button" class="hlink" data-rm>Remove ${esc(a)} from my list</button>` : ""); pick(el, "#eacts .chip", (k) => { a = k; $("#eo", el).value = ""; paint(); offer(); }); const rm = $("[data-rm]", el); if (rm) rm.onclick = async () => { try { S.me.acts = (await api("me/acts", { body: { remove: a } })).acts; a = "Gym"; paint(); } catch (e) { toast(e.message); } }; };
+      const offer = () => { const t = val(el, "eo").trim(); $("#esave", el).innerHTML = t && !known(t) ? `<button type="button" class="hlink">Save “${esc(t)}” for next time</button>` : ""; const b = $("#esave button", el); if (b) b.onclick = async () => { b.disabled = true; try { await saveAct(t); a = t; $("#eo", el).value = ""; paint(); offer(); } catch (e) { toast(e.message); b.disabled = false; } }; };
+      $("#eo", el).oninput = () => { a = val(el, "eo").trim() ? "" : a || "Gym"; paint(); offer(); };
+      const t = $(".srow[role=switch]", el); t.onclick = () => { weeklyOn = !weeklyOn; t.setAttribute("aria-checked", weeklyOn); $(".tog", t).className = "tog jt" + (weeklyOn ? " on" : ""); };
+      paint(); offer();
+    },
+    send: (el) => { const activity = val(el, "eo").trim() || a; if (!activity) throw new Error("Pick or type an activity"); return api("events", { body: { activity, date: val(el, "ed"), time: val(el, "et"), place: val(el, "ep"), note: val(el, "en"), repeat: weeklyOn ? "weekly" : "" } }); } });
 }
-const EXTRA = {
-  async older(b) {
-    b.disabled = true;
-    try {
-      const d = new Date((olderMonth || S.today.slice(0, 7)) + "-15T12:00:00Z"); d.setUTCMonth(d.getUTCMonth() - (olderMonth ? 1 : 2));
-      olderMonth = d.toISOString().slice(0, 7);
-      const r = await api("workouts?month=" + olderMonth); older = older.concat(r.workouts); render();
-      toast(r.workouts.length ? "Loaded " + new Date(olderMonth + "-15").toLocaleDateString("en-GB", { month: "long" }) : "Nothing older");
-    } catch (e) { toast(e.message); b.disabled = false; }
-  },
-  theme: (b) => { try { localStorage.setItem("ss_theme", b.dataset.t); } catch {} applyTheme(b.dataset.t); render(); },
-  newEvent: () => openEvent(),
-  newChallenge: () => openChallenge(),
-  newGoal: () => openGoal(),
-  delGoal: async (b) => { if (await ask({ title: "Remove this squad goal?", ok: "Remove", danger: true })) act(b, () => api("goals/" + b.dataset.id, { method: "DELETE" }), "Removed"); },
-  newSave: () => openSave(),
-  newPoll: () => openPoll(),
-  closePoll: (b) => act(b, () => api(`polls/${b.dataset.id}/close`, { body: {} }), "Poll closed"),
-  delPoll: async (b) => { if (await ask({ title: "Delete this poll?", ok: "Delete", danger: true })) act(b, () => api("polls/" + b.dataset.id, { method: "DELETE" }), "Deleted"); },
-  planFromPoll: (b) => { const p = S.polls.find((x) => x.id === b.dataset.id); const counts = p.options.map((_, i) => Object.values(p.votes).filter((v) => v === i).length); openEvent(p.options[counts.indexOf(Math.max(...counts))]); },
-  delChallenge: async (b) => { if (await ask({ title: "Remove this challenge?", ok: "Remove", danger: true })) act(b, () => api("challenges/" + b.dataset.id, { method: "DELETE" }), "Removed"); },
-  stopSeries: async (b) => { if (await ask({ title: "Stop repeating every week?", body: "This week's session stays.", ok: "Stop repeating" })) act(b, () => api(`series/${b.dataset.id}/stop`, { body: {} }), "Stopped repeating"); },
-  myProfile: () => openFriend(S.me.username),
-  async newInvite(b) { b.disabled = true; try { const r = await api("admin/invites", { body: {} }); invites = null; showInvite(r.invite.token); render(); } catch (e) { toast(e.message); b.disabled = false; } },
-  showInvite: (b) => showInvite(b.dataset.t),
-  revokeInvite: (b) => act(b, async () => { await api("admin/invites/" + b.dataset.t, { method: "DELETE" }); invites = null; }, "Link turned off"),
-  newTimeOff: () => openTimeOff(),
-  async push(b) {
-    const on = b.getAttribute("aria-checked") === "true";
-    try {
-      const reg = await navigator.serviceWorker.ready;
-      if (on) { const sub = await reg.pushManager.getSubscription(); if (sub) { await api("push", { body: { remove: sub.endpoint } }); await sub.unsubscribe(); } store.del("push"); toast("Notifications off"); }
-      else {
-        if ((await Notification.requestPermission()) !== "granted") return toast("Notifications are blocked in your phone's settings");
-        const { key } = await api("push");
-        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
-        await api("push", { body: { sub: sub.toJSON() } }); store.set("push", 1); toast("Notifications on");
-      }
-      await load();
-    } catch (e) { toast(e.message || "Couldn't change notifications"); }
-  },
-  pref: (b) => act(null, () => api("push", { body: { prefs: { [b.dataset.k]: b.getAttribute("aria-checked") !== "true" } } })),
-  activity: () => openActivity(),
-  setupDone: () => { store.set("setup_done", 1); render(); toast("You can do these any time in Me"); },
-  firstPost: () => openCamera(),
-  install: () => openInstall(),
-  pushStep: () => { if (ios() && !standalone()) return openInstall("Notifications only work from the Home Screen on iPhone, so do this first."); EXTRA.push({ getAttribute: () => "false" }); },
-  dropQueued: async (b) => { if (!await ask({ title: "Delete this unsent post?", body: "The photo isn't saved anywhere else.", ok: "Delete", danger: true })) return; await outbox.remove(b.dataset.id); queue = queue.filter((q) => q.cid !== b.dataset.id); changed(); render(); },
-  pickAvatar: () => {
-    const f = $("#avfile") || $("#avfile2"); f.value = "";
-    f.onchange = async () => {
-      const file = f.files && f.files[0]; if (!file) return;
-      try { toast("Uploading…"); const photo = await squarePhoto(file, 512); const r = await api("me/avatar", { body: { photo } }); S.me = { ...S.me, ...r.user }; toast("Profile photo updated"); await load(); }
-      catch (e) { toast(e.message || "Couldn't use that photo"); }
-    };
-    f.click();
-  },
-  board: (b) => { board = b.dataset.b; render(); },
-  units: (b) => { S.me.units = b.dataset.u; render(); act(null, () => api("account", { body: { units: b.dataset.u } }), b.dataset.u === "lb" ? "Showing pounds" : "Showing kilos"); },
-  removeAvatar: async (b) => { if (await ask({ title: "Remove your profile photo?", ok: "Remove", danger: true })) act(b, () => api("me/avatar", { method: "DELETE" }), "Photo removed"); },
-  saveName: (b) => act(b, () => api("account", { body: { name: $("#nm").value } }), "Saved"),
-  savePw: (b) => act(b, () => api("account", { body: { current: $("#pw0").value, next: $("#pw1").value } }), "Password changed"),
-  async logout() {
-    if (queue.length && !await ask({ title: "Log out with a post waiting?", body: "It stays on this phone and sends when you log back in.", ok: "Log out" })) return;
-    try { await api("logout", { body: {} }); } catch (e) { return toast(e.message); }
-    signedOut();
-  },
-  addUser: (b) => act(b, async () => { await api("admin/users", { body: { username: $("#au").value, name: $("#an").value, password: $("#ap").value } }); adminUsers = null; }, "Added. Send them their username and password."),
-  saveRules: (b) => act(b, () => api("admin/settings", { body: { groupName: $("#cg").value, need: +$("#cn").value, restDays: +$("#cr").value, maxHoliday: +$("#cm").value } }), "Rules saved"),
-  userAction(sel) {
-    sel.onchange = async () => {
-      const u = sel.dataset.u, a = sel.value; sel.value = ""; let body = null;
-      if (a === "reset") {
-        const pw = await ask({ title: `New password for ${member(u).name}`, body: "Send this to them. They can change it in Me.", ok: "Set password", input: { value: newId().slice(0, 10), label: "New password", cap: "none", max: 100 } });
-        if (!pw) return; body = { password: pw };
-      }
-      if (a === "disable" || a === "enable") body = { disabled: a === "disable" };
-      if (a === "admin" || a === "member") body = { role: a };
-      if (a === "delete") { if (await ask({ title: `Delete ${member(u).name}?`, body: "Their login goes. Past posts stay.", ok: "Delete", danger: true })) act(null, async () => { await api("admin/users/" + encodeURIComponent(u), { method: "DELETE" }); adminUsers = null; }, "Deleted"); return; }
-      if (body) act(null, async () => { await api("admin/users/" + encodeURIComponent(u), { body }); adminUsers = null; }, "Saved");
-    };
-  },
+A.noop = () => {};
+function openPoll() {
+  form({ title: "New poll", intro: "Closes after 48 hours. Everyone gets a notification.", ok: "Ask the group", done: "Poll sent", body: `${field("pq", "Question", 'maxlength="120" placeholder="Which night for football?"')}<div id="pos">${[1, 2, 3].map((i) => field("po" + i, `Option ${i}${i > 2 ? " (optional)" : ""}`, 'class="po" maxlength="60"')).join("")}</div><button type="button" class="hlink" id="padd">Add another option</button>`,
+    setup: (el) => { $("#padd", el).onclick = (e) => { const n = $$(".po", el).length + 1; $("#pos", el).insertAdjacentHTML("beforeend", field("po" + n, `Option ${n} (optional)`, 'class="po" maxlength="60"')); $("#po" + n, el).focus(); if (n >= 6) e.currentTarget.remove(); }; },
+    send: (el) => api("polls", { body: { question: val(el, "pq"), options: $$(".po", el).map((x) => x.value) } }) });
+}
+function openGoal() {
+  form({ title: "New group goal", intro: "One target for everyone. Every day someone trains counts towards it.", ok: "Set the goal", done: "Goal set", body: `${field("gt", "Sessions as a group", `type="number" min="1" max="5000" inputmode="numeric" value="${S.members.length * 15}"`)}<div class="row two">${field("gf", "From", `type="date" value="${S.today.slice(0, 8)}01"`)}${field("gu", "To", `type="date" min="${S.today}" value="${monthEndOf(S.today)}"`)}</div>${field("gn", "Name (optional)", 'maxlength="60" placeholder="e.g. January push"')}`,
+    send: (el) => api("goals", { body: { target: +val(el, "gt"), from: val(el, "gf"), to: val(el, "gu"), title: val(el, "gn") } }) });
+}
+function openChallenge() {
+  let type = "most";
+  form({ title: "New challenge", ok: "Start challenge", done: "Challenge started", body: `<div class="seg" id="ct"><button type="button" class="on" data-k="most">Most days wins</button><button type="button" data-k="target">Hit a target</button></div>${field("cn", "Name", 'maxlength="60" placeholder="e.g. Most days in January"')}<div class="row two">${field("cf", "From", `type="date" value="${S.today}"`)}${field("cu", "To", `type="date" min="${S.today}" value="${monthEndOf(S.today)}"`)}</div><div id="cw" hidden>${field("cg", "Days to train", 'type="number" min="1" max="92" inputmode="numeric" value="12"')}</div><p class="sub small" id="ch">Whoever trains the most days wins a badge.</p>`,
+    setup: (el) => pick(el, "#ct button", (k) => { type = k; $("#cw", el).hidden = k !== "target"; $("#ch", el).textContent = k === "target" ? "Everyone who hits the target gets a badge." : "Whoever trains the most days wins a badge."; }),
+    send: (el) => api("challenges", { body: { title: val(el, "cn"), type, from: val(el, "cf"), to: val(el, "cu"), target: +val(el, "cg") } }) });
+}
+A.attend = (v) => {
+  const e = S.events.find((x) => x.id === v); if (!e) return; const R = e.responses || {}, here = new Set(e.attended || S.members.filter((m) => (R[m.username] || {}).r === "going").map((m) => m.username));
+  form({ title: "Who turned up?", intro: `${esc(e.activity)} · ${dayLabel(e.date)}${e.time ? " " + esc(e.time) : ""}`, ok: "Save", done: "Saved", body: `<div class="card flush">${S.members.map((m) => `<button type="button" class="srow" role="switch" aria-checked="${here.has(m.username)}" data-u="${esc(m.username)}">${av(m.username)}<span class="sp"><b>${esc(nameOf(m.username))}</b>${(R[m.username] || {}).r === "going" ? '<div class="sub small">Said yes</div>' : ""}</span><span class="tog ${here.has(m.username) ? "on" : ""}"></span></button>`).join("")}</div>`,
+    setup: (el) => $$("[data-u]", el).forEach((b) => { b.onclick = () => { const u = b.dataset.u, on = !here.has(u); if (on) here.add(u); else here.delete(u); b.setAttribute("aria-checked", on); $(".tog", b).className = "tog jt" + (on ? " on" : ""); }; }),
+    send: () => api(`events/${v}/attendance`, { body: { users: [...here] } }) });
 };
-const b64 = (s) => { const p = "=".repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(r, (c) => c.charCodeAt(0)); };
 
-/* ---------- sheets ---------- */
-function openPost(id, kind = "w") {
-  let paint;
-  sheet(`<div id="onepost"></div>`, (el) => {
-    paint = () => {
-      const it = findItem(kind, id);
-      morph($("#onepost", el), !it ? `<p class="mute">This post isn't here any more.</p>` : `<div data-self="${esc(it.user || "")}">${kind === "w" ? post(it) : card(it)}</div>`);
-    };
-    paint(); live.add(paint);
-  }, () => live.delete(paint));
+/* ---------- you ---------- */
+// Only days where a save would actually bring the streak back.
+function saveDays() {
+  const u = me(), off = offOf(u), now = status(u).current, { workouts, holidays } = coveredDays(heldDays(u), off), asked = new Set(off.filter((h) => h.status === "pending").map((h) => h.from));
+  return [1, 2, 3].map((k) => addDays(S.today, -k)).filter((d) => !workouts.has(d) && !holidays.has(d) && !asked.has(d) && streak(heldDays(u), [...off, { status: "approved", from: d, to: d }], S.today, S.cfg.restDays).current > now);
 }
+const canSave = () => has("saves") && !S.holidays.some((h) => h.user === me() && h.kind === "save" && h.status !== "denied" && new Date(h.created).toISOString().slice(0, 7) === S.today.slice(0, 7)) && saveDays().length > 0;
+const SNOW = (n = 16) => at("snow", n);
+function streakCard() {
+  const s = status(me()), pos = ranked(BOARDS.now[1]).indexOf(me()) + 1, met = s.current > 0 && MEDALS[pos], fz = freezeOf(me()), max = S.cfg.restDays, ladder = Object.entries(BADGES).filter(([, b]) => b.streak), next = ladder.find(([, b]) => b.streak > s.current), prev = ladder.filter(([, b]) => b.streak <= s.current).map(([, b]) => b.streak).pop() || 0;
+  const strip = s.risk ? `<div class="rstrip"><div class="row">${I.clock}<div class="sp"><b>Streak ends in ${hoursLeft()}h</b><div class="sub small">No rest days left this week</div></div></div><div class="row pair"><button class="btn sm" data-a="page" data-v="camera">Post now</button>${has("freeze") && fz.left ? `<button class="btn ghost sm" data-a="freeze">${SNOW()} Use a freeze</button>` : ""}</div></div>`
+    : s.day === "f" ? `<div class="rstrip frozen row">${SNOW()}<div class="sp small"><b>Streak frozen for today.</b> It's safe, and if you still make it to the gym you get the freeze back.</div></div>` : "";
+  const inner = `<div class="ms"><div class="row high"><div class="sp"><div class="sub">Your streak</div><div class="streak"><span class="big">${s.current}</span><span class="unit">${s.current === 1 ? "day" : "days"}</span></div>
+      <div class="row chipsr"><span class="chipm ${met ? "m" + pos : ""}">#${pos} in ${esc(group())}</span><span class="chipm">Best ${s.best}</span>${has("freeze") ? `<span class="chipm ice">${SNOW(13)} ${plural(fz.left, "freeze")}</span>` : ""}</div></div><div class="flamebox">${at("flame", 58)}</div></div>
+    ${strip}<div class="week">${weekDots(me())}</div>
+    <div class="row foot">${max ? `<div class="restd"><div class="sub small">Rest days left${s.day === "n" && s.restLeft ? ' · <button class="hlink" data-a="rest">Rest today</button>' : s.day === "r" ? ' · <button class="hlink" data-a="unrest">Undo</button>' : ""}</div><div class="row">${Array.from({ length: max }, (_, i) => `<i class="${i < max - s.restLeft ? "used" : ""}"></i>`).join("")}<b class="${s.restLeft ? "" : "out"}">${s.restLeft}/${max}</b></div></div>` : ""}
+      ${next && has("badges") ? `<div class="sp nextb">${badgeSvg(next[0], 28)}<div class="sp"><div class="small"><b>${plural(next[1].streak - s.current, "day")}</b> to ${next[1].t}</div><div class="prog"><i style="width:${((s.current - prev) / (next[1].streak - prev)) * 100}%;background:var(--acc)"></i></div></div></div>` : ""}</div>
+    ${has("freeze") ? `<div class="sub small fznote">${SNOW(14)} <span>Next freeze in ${plural(fz.next, "session")} · you earn 1 every ${S.cfg.freezeEvery}${!s.risk && s.day === "n" && s.current > 0 && fz.left ? ' · <button class="hlink" data-a="freeze">Freeze today</button>' : ""}</span></div>` : ""}
+    ${canSave() ? '<button class="btn ghost sm fit" data-a="newSave">Missed a day? Ask for a streak save</button>' : ""}${s.current ? `<button class="hlink mid" data-a="shareStreak">Share your streak</button>` : ""}</div>`;
+  return met ? `<div class="metal" style="background:linear-gradient(135deg,${met[1]},${met[2]} 40%,${met[3]} 70%,${met[1]})"><div class="card">${inner}</div><span class="metaltag" style="background:linear-gradient(160deg,${met[1]},${met[2]} 55%,${met[3]});color:${pos === 2 ? "#3c444c" : pos === 1 ? "#5A3A00" : "#fff"}">${met[0]} · #${pos}</span></div>` : `<div class="card">${inner}</div>`;
+}
+A.rest = (v, b) => act(b, () => api("rest", { body: { on: true } }), "Rest day taken", "Your streak is safe today. Enjoy the rest.");
+A.unrest = (v, b) => act(b, () => api("rest", { body: { on: false } }));
+A.freeze = async (v, b) => { if (await ask({ title: "Freeze today?", body: `Today is covered without training. You have ${plural(freezeOf(me()).left, "freeze")}.`, ok: "Use a freeze" })) act(b, () => api("freeze", { body: {} }), "Streak frozen", "Today is covered. Your streak is safe."); };
+A.shareStreak = (v, b) => shareStreak(b);
+A.newSave = () => {
+  const ds = saveDays(); let d = ds[0]; if (!d) return;
+  form({ title: "Streak save", intro: "Forgot to post, or couldn't? Ask the group to save one missed day from the last 3 days. You get one a month, and it needs a majority yes within 48 hours.", ok: "Ask the group", done: ["Sent", "Voting closes in 48 hours."], body: `<div id="sd">${chips(ds.map((x) => [x, dayLabel(x)]), d)}</div>${field("sr", "What happened? (they'll see it)", 'maxlength="200"')}`,
+    setup: (el) => pick(el, "#sd .chip", (k) => { d = k; }), send: (el) => api("holidays", { body: { kind: "save", from: d, to: d, reason: val(el, "sr") } }) });
+};
+// Stats, PBs and old stories come from the server the first time you look, then stay on screen.
+const extra = new Map();
+function extras(u) {
+  const key = u + "/" + S.today; if (!extra.has(key)) { extra.set(key, {}); const set = (o) => { Object.assign(extra.get(key), o); if (S) render(); };
+    api("profile/" + encodeURIComponent(u)).then((p) => set({ p })).catch(() => extra.delete(key)); if (u === me() && has("stories")) api("story/" + encodeURIComponent(u)).then((s) => set({ runs: s.runs })).catch(() => {}); }
+  return extra.get(key) || {};
+}
+const facts = (l) => `<div class="card stats">${l.map(([n, t]) => `<div><b>${n}</b><span>${t}</span></div>`).join("")}</div>`;
+function heat(u) {
+  const { workouts, holidays } = coveredDays(S.days[u] || {}, offOf(u)), end = addDays(weekStart(S.today), 6); let c = "";
+  for (let d = addDays(weekStart(S.today), -175); d <= end; d = addDays(d, 1)) c += `<i class="${workouts.has(d) ? "g" : holidays.has(d) ? "h" : ""} ${d > S.today ? "f" : ""}"></i>`;
+  return `<div class="card"><b>Last 6 months</b><div class="heat" role="img" aria-label="${plural([...workouts].filter((d) => d >= addDays(S.today, -182)).length, "session")} in the last 6 months">${c}</div></div>`;
+}
+function calendar(u) {
+  const m = S.today.slice(0, 7), off = offOf(u), { workouts, holidays } = coveredDays(S.days[u] || {}, off), n = +monthEndOf(S.today).slice(8), lead = (new Date(m + "-01T12:00:00Z").getUTCDay() + 6) % 7, run = runsOf(u), n3 = { g: 0, r: 0, h: 0 };
+  const cells = Array.from({ length: n }, (_, i) => { const d = `${m}-${String(i + 1).padStart(2, "0")}`; let c = d > S.today ? "" : workouts.has(d) ? "g" : holidays.has(d) ? "h" : (d < S.today && run.some((r) => d >= r.from && d <= r.to)) || (d === S.today && status(u).day === "r") ? "r" : ""; if (c) n3[c]++; return `<i class="${c}" title="${dayLabel(d)}"></i>`; });
+  return `<div class="card"><b>${fmt(S.today, { month: "long" })}</b><div class="cal">${["M", "T", "W", "T", "F", "S", "S"].map((d) => `<span>${d}</span>`).join("")}${"<span></span>".repeat(lead)}${cells.join("")}</div><div class="legend"><span><i style="background:#22A65A"></i>Trained</span><span><i style="background:var(--rest)"></i>Rest</span><span><i style="background:var(--off)"></i>Time off</span></div></div>${facts([[n3.g, "Gym days"], [n3.r, "Rest days"], [n3.h, "Time off"]])}`;
+}
+function record(u) {
+  const x = extras(u), p = x.p, by = {}, days = S.days[u] || {}; for (const d of Object.keys(days)) if (days[d] > 0) by[d.slice(0, 7)] = (by[d.slice(0, 7)] || 0) + 1;
+  const best = Object.entries(by).sort((a, b) => b[1] - a[1])[0], fav = p && Object.entries(p.types).sort((a, b) => b[1] - a[1])[0];
+  return `<h2>Record</h2>${facts([[totalOf(u), "Sessions"], [best ? best[1] : 0, best ? "Best month, " + fmt(best[0] + "-15", { month: "short" }) : "Best month"], [p ? p.sessions : "…", "Plans attended"]])}
+    <div class="card row"><span class="sp">Favourite workout</span><b>${p ? (fav ? esc(fav[0]) : "Not enough posts yet") : "…"}</b></div>
+    ${p && p.pbs.length ? `<h2>Personal bests</h2><div class="card flush">${p.pbs.map((b) => `<div class="srow"><span class="sp">🏆 <b>${esc(pbText(b.pb))}</b></span><span class="sub small">${dayLabel(b.date)}</span></div>`).join("")}</div>` : ""}`;
+}
+function photoGrid(u) { const ps = allWorkouts().filter((w) => w.user === u).sort((a, b) => b.created - a.created); return ps.length ? `<div class="grid">${ps.map((w) => photoBox(w, "", "openPost", true)).join("")}</div>` : ""; }
+VIEWS.me = () => {
+  const x = extras(me()), grid = photoGrid(me());
+  return `<h1 class="vh">You</h1><div class="row mehead">${`<button data-a="go" data-v="edit" aria-label="Edit profile">${av(me(), "bigav", 76)}</button>`}<div class="sp"><div class="mename">${esc(S.me.name)}</div><div class="sub">@${esc(me())} · ${esc(group())}</div>
+    ${has("badges") ? `<div class="tbadges">${BADGE_GROUPS.map(([c]) => badgesOf(me()).filter((b) => b.c === c && b.earned).pop()).filter(Boolean).map((b) => `<span class="tb" title="${b.t}">${badgeSvg(b.id, 30)}</span>`).join("")}</div>` : ""}${S.me.bio ? `<div class="small bio">${esc(S.me.bio)}</div>` : ""}</div>
+    <div class="row mebtns"><button class="iconbtn" data-a="alerts" aria-label="Alerts">${I.bell}${waiting() ? '<i class="dot"></i>' : ""}</button><button class="iconbtn" data-a="menu" aria-label="Menu">${I.menu}</button></div></div>
+  ${streakCard()}${has("badges") ? badgePanel(me()) : ""}
+  <h2>Your posts</h2>${grid || `<div class="card quiet"><p class="sub">No posts in the last 2 months. Post today's session to keep your streak.</p><button class="btn" data-a="page" data-v="camera">Post a gym photo</button></div>`}
+  ${has("stories") && x.runs && x.runs.length ? `<h2>Your streak stories</h2><p class="sub small">Once a streak ends, only you can see its story.</p><div class="card flush">${x.runs.map((r) => `<button class="srow" data-a="story" data-v="${esc(me())}|${r.from}">${I.flame}<span class="sp"><b>${plural(r.len, "day")}</b> <span class="sub small">${dayLabel(r.from)} to ${r.live ? "now" : dayLabel(r.to)}</span></span>${r.live ? '<span class="tag">Live</span>' : chevron}</button>`).join("")}</div>` : ""}
+  ${record(me())}${heat(me())}`;
+};
+const topbar = (title, right = '<span class="gap"></span>') => `<div class="top"><button class="iconbtn" data-a="back" aria-label="Back">${I.back}</button><h2>${title}</h2>${right}</div>`;
+VIEWS.user = () => {
+  const m = S.members.find((x) => x.username === who); if (!m) return `${topbar("Profile")}<div class="card quiet"><p class="sub">They're not in the group any more.</p></div>`;
+  const u = who, own = u === me(), s = status(u), pos = ranked(BOARDS.now[1]).indexOf(u) + 1, wait = own ? [] : needsMyVote().filter(([, x]) => x.user === u), grid = photoGrid(u);
+  return `${topbar(esc(m.name))}
+  ${own ? `<div class="card row pvb">${at("user", 18)}<div class="sp small"><b>Preview.</b> This is what your friends see when they tap your name.</div></div>` : ""}
+  <div class="hero">${av(u, "bigav", 84)}<div class="streak"><span class="big">${s.current}</span><span class="unit">${s.current === 1 ? "day" : "days"}</span></div><div class="sub small">@${esc(u)}</div>${m.bio ? `<div class="small bio">${esc(m.bio)}</div>` : ""}<div class="sub">#${pos} in ${esc(group())} · best ever ${s.best}</div>
+    ${has("badges") ? `<div class="brow">${badgesOf(u).filter((b) => b.earned).map((b) => `<span title="${b.t}">${medal(b, true)}</span>`).join("")}</div>` : ""}</div>
+  ${!own && s.risk ? `<div class="card row">${I.clock}<div class="sp"><b>Their streak ends at midnight</b><div class="sub small">${hoursLeft()}h left, no rest days</div></div></div>` : ""}${!own && s.day === "n" ? `<button class="btn acc" data-a="nudge" data-v="${esc(u)}">Nudge ${esc(m.name)}</button>` : ""}
+  ${wait.length ? `<h2>Needs your vote</h2>${wait.map(([k, x]) => (k === "w" ? post(x) : timeOffCard(x))).join("")}` : ""}
+  <div class="card"><b>This week</b><div class="week">${weekDots(u)}</div></div>${calendar(u)}
+  <h2>Posts</h2>${grid || '<div class="card quiet"><p class="sub">No posts in the last 2 months.</p></div>'}${record(u)}${heat(u)}${has("badges") ? badgePanel(u) : ""}`;
+};
+
+/* ---------- time off ---------- */
+let offKind = "";
+VIEWS.timeoff = () => {
+  const list = S.holidays.filter((h) => h.kind !== "freeze"), mine = list.filter((h) => h.user === me()), rest = list.filter((h) => h.user !== me()), n = others(me()), need = majority(n), max = Math.min(14, S.cfg.maxHoliday);
+  return `${topbar("Time off")}${!has("timeoff") ? '<div class="card quiet"><p class="sub">Time off is switched off for this group.</p></div>' : `<form data-form="timeoff" novalidate><div class="sub lab">Reason</div><div class="chips">${["ill", "holiday", "injury", "other"].map((k) => `<button type="button" class="chip ${offKind === k ? "on" : ""}" data-a="offKind" data-v="${k}" aria-pressed="${offKind === k}">${OFF[k][0]}</button>`).join("")}</div>
+    <div class="row two">${field("tf", "From", `type="date" min="${addDays(S.today, -7)}"`)}${field("tt", "To", `type="date" min="${addDays(S.today, -7)}"`)}</div>${field("tn", "Note to the group (optional)", 'maxlength="200"')}<p class="err" role="alert" id="terr"></p><button class="btn acc" type="submit">Send request</button>
+    <p class="sub small ctr">Up to ${max} days. ${n ? `You need ${need} of the other ${n} to say yes within 48 hours.` : ""} Approved days protect your streak and don't use rest days.</p></form>`}
+  ${mine.length ? `<h2>Yours</h2>${mine.map(timeOffCard).join("")}` : ""}${rest.length ? `<h2>Everyone else</h2>${rest.map(timeOffCard).join("")}` : ""}`;
+};
+A.offKind = (v) => { offKind = v; render(); };
+FORMS.timeoff = async (f) => {
+  const e = $("#terr"), b = $("button[type=submit]", f), from = $("#tf").value, to = $("#tt").value; e.textContent = "";
+  if (!offKind || !from || !to || to < from) { e.textContent = "Pick a reason and a start and end date."; return; }
+  b.disabled = true; try { const r = await api("holidays", { body: { kind: offKind, from, to, reason: $("#tn").value } }); f.reset(); offKind = ""; toast(r.holiday.status === "approved" ? "Time off approved" : "Sent to the group", r.holiday.status === "approved" ? "" : "Voting closes in 48 hours."); await load(); } catch (err) { e.textContent = err.message; } finally { b.disabled = false; }
+};
+
+VIEWS.rules = () => {
+  const c = S.cfg, r = [["Streaks", `The number of days in a row you trained, took a rest day or had time off. A day with none of these takes it back to 0. Days run midnight to midnight, UK time. A streak always starts with a session.`],
+    ["Rest days", `Up to ${c.restDays} a week, Monday to Sunday. They're used by themselves on days you don't post. Tap Rest today to let the group know early. They don't carry over.`],
+    ["Posts", `Live camera photos only, no uploads. The date and time are stamped on. ${c.need ? `A post counts once ${plural(c.need, "friend")} ${c.need === 1 ? "says" : "say"} it looks real, and your streak is safe while you wait.` : "A post counts straight away."} One post counts per day. No signal? It's saved on your phone and posts itself, and counts for that day if it arrives by 3am.`],
+    has("flag") && ["Flags", `Think a post isn't real? Flag it. It still counts until someone else checks it, and if nobody does within 24 hours it stands. You get ${c.flagsPerWeek} a week.`],
+    has("freeze") && ["Freezes", `You earn one for every ${c.freezeEvery} sessions. Use it on a day you can't make it. If you train after all, you get it back.`],
+    has("saves") && ["Streak saves", "Once a month, ask the group to save one missed day from the last 3 days. It needs a majority yes within 48 hours."],
+    has("timeoff") && ["Time off", `For illness, a holiday or an injury, up to ${Math.min(14, c.maxHoliday)} days. It needs a majority yes within 48 hours and doesn't use your rest days.`],
+    has("tag") && ["Training together", "Tag who you trained with. Once they confirm, the post counts for them too."],
+    has("group") && ["Group streak", "Days in a row that nobody has broken their streak. Someone new counts from their first post, so joining never resets it."],
+    has("stories") && ["Stories", "Tap someone's face in the feed to see every photo from their current streak. When a streak ends, only its owner can still see it."],
+    ["Warnings", "At 6pm and 10pm if your streak ends at midnight, and when you've used your last rest day. Turn each one off in Settings."]].filter(Boolean);
+  return `${topbar("How streaks work")}<div class="card rules">${r.map(([t, d]) => `<h3>${t}</h3><p class="sub">${d}</p>`).join("")}</div>`;
+};
+
+/* ---------- edit profile and settings ---------- */
+VIEWS.edit = () => `${topbar("Edit profile")}<div class="hero">${av(me(), "bigav", 96)}<div class="row ctr2"><button class="btn ghost sm" data-a="pickAvatar">${S.me.avatar ? "Change photo" : "Add a photo"}</button>${S.me.avatar ? '<button class="btn ghost sm" data-a="removeAvatar">Remove</button>' : ""}</div></div>
+  <form class="card" data-form="profile" novalidate>${field("epn", "Display name", `maxlength="30" value="${esc(S.me.name)}"`)}<label class="field"><span>Bio</span><textarea id="epb" rows="2" maxlength="80" placeholder="e.g. Push day every Monday">${esc(S.me.bio || "")}</textarea></label><p class="sub small">Your username is @${esc(me())}. It can't be changed.</p><button class="btn acc" type="submit">Save changes</button></form>
+  <h2>Change password</h2><form class="card" data-form="password" novalidate><input type="text" autocomplete="username" value="${esc(me())}" hidden>${field("pw0", "Current password", 'type="password" autocomplete="current-password"')}${field("pw1", "New password", 'type="password" autocomplete="new-password" placeholder="At least 8 characters"')}<button class="btn" type="submit">Update password</button></form>`;
+FORMS.profile = (f) => act($("button", f), () => api("account", { body: { name: $("#epn").value, bio: $("#epb").value } }), "Profile saved");
+FORMS.password = (f) => act($("button", f), async () => { await api("account", { body: { current: $("#pw0").value, next: $("#pw1").value } }); f.reset(); }, "Password updated", "Use it next time you log in.");
+const picker = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", hidden: true }); document.body.append(picker);
+A.pickAvatar = () => { picker.value = ""; picker.click(); };
+picker.onchange = async () => { const f = picker.files[0]; if (!f || !S) return; try { toast("Uploading…"); const r = await api("me/avatar", { body: { photo: await squarePhoto(f, 512) } }); S.me = { ...S.me, ...r.user }; toast("Photo updated"); await load(); } catch (e) { toast(e.message || "Couldn't use that photo"); } };
+A.removeAvatar = async (v, b) => { if (await ask({ title: "Remove your profile photo?", ok: "Remove", danger: true })) act(b, () => api("me/avatar", { method: "DELETE" }), "Photo removed"); };
 // Crops the middle of a picture to a square and shrinks it: profile photos, and the small version of each post.
 async function squarePhoto(file, size) {
   const url = typeof file === "string" ? file : URL.createObjectURL(file);
   try {
-    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("Couldn't open that picture")); i.src = url; });
-    const side = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement("canvas"); c.width = c.height = size;
-    c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
-    return c.toDataURL("image/jpeg", 0.8);
+    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("Couldn't open that picture")); i.src = url; }), side = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement("canvas"); c.width = c.height = size;
+    c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size); return c.toDataURL("image/jpeg", 0.8);
   } finally { if (url !== file) URL.revokeObjectURL(url); }
 }
-function viewPhoto(id) {
-  const w = allWorkouts().find((x) => x.photo === id), mine = w && w.user === S.me.username;
-  const v = document.createElement("div"); v.className = "viewer"; v.setAttribute("role", "dialog"); v.setAttribute("aria-label", "Photo"); v.tabIndex = -1;
-  v.innerHTML = `<img src="/api/photo/${esc(id)}" alt="${w ? esc(nameOf(w.user)) + "'s" : "Workout"} photo"><button class="vx" aria-label="Close">${ic("x")}</button>${mine ? `<button class="btn vshare" id="vs">${ic("share")}Share</button>` : ""}`;
-  document.body.append(v);
-  const close = openLayer(v, () => v.remove());
-  v.onclick = (e) => { if (!e.target.closest("#vs")) close(); };
-  if (mine) $("#vs", v).onclick = (e) => sharePost(w, e.currentTarget);
-  $(".vx", v).focus();
+let flipped = null; // the switch that was just tapped, so it can squash as it moves
+const sw2 = (a, v, l, d, on, cls) => toggle(a, v, l, d, on, cls).replace('class="tog', `class="tog${flipped === a + v ? " jt" : ""}`);
+const flip = (k) => { flipped = k; setTimeout(() => { flipped = null; }, 500); };
+VIEWS.settings = () => {
+  const p = S.push.prefs, can = "serviceWorker" in navigator && "PushManager" in window, first = ios() && !standalone(), on = pushOn();
+  const seg = (a, now, l) => `<div class="seg">${l.map(([k, t]) => `<button class="${now === k ? "on" : ""}" data-a="${a}" data-v="${k}" aria-pressed="${now === k}">${t}</button>`).join("")}</div>`;
+  return `${topbar("Settings")}<h2>Notifications</h2><div class="card flush">${first ? `<button class="srow" data-a="install"><span class="sp">Add to your Home Screen first<div class="sub small">iPhones only allow notifications from there</div></span>${chevron}</button>` : !can ? '<p class="sub">This browser can\'t show notifications.</p>' : sw2("push", "", "Notifications on this phone", "Posts to check, plans and the alerts below", on) + NOTIFS.map(([k, l, d]) => sw2("pref", k, l, d, p[k], on ? "" : "dim")).join("")}</div>
+  <h2>Appearance</h2>${seg("theme", getTheme(), [["system", "Match phone"], ["light", "Light"], ["dark", "Dark"]])}<h2>Weights</h2>${seg("units", units(), [["kg", "Kilos (kg)"], ["lb", "Pounds (lb)"]])}<p class="sub small">PBs from everyone show in your choice.</p>
+  ${isMod() ? `<h2>Group</h2><button class="card row wide" data-a="go" data-v="admin"><span class="dic">${I.shield}</span><span class="sp"><b>Admin</b><span class="sub small blk2">Members, invites, rules and features</span></span>${chevron}</button>` : `<p class="sub small ctr">${esc((S.members.find((m) => m.role === "admin") || {}).name || "Someone else")} runs this group. Ask them to change the rules or reset a password.</p>`}
+  <button class="btn ghost" data-a="logout">Log out</button>`;
+};
+A.theme = (v) => { try { localStorage.setItem("ss_theme", v); } catch { /* blocked */ } applyTheme(v); render(); };
+A.units = (v) => { S.me.units = v; render(); act(null, () => api("account", { body: { units: v } })); };
+A.pref = (v) => { flip("pref" + v); S.push.prefs[v] = !S.push.prefs[v]; edits++; render(); act(null, () => api("push", { body: { prefs: { [v]: S.push.prefs[v] } } })); };
+A.push = () => { flip("push"); togglePush(pushOn()); };
+const b64 = (s) => { const p = "=".repeat((4 - (s.length % 4)) % 4), r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(r, (c) => c.charCodeAt(0)); };
+async function togglePush(on) {
+  try {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return toast("This browser can't show notifications");
+    const reg = await navigator.serviceWorker.ready;
+    if (on) { const sub = await reg.pushManager.getSubscription(); if (sub) { await api("push", { body: { remove: sub.endpoint } }); await sub.unsubscribe(); } store.del("push"); toast("Notifications off"); }
+    else {
+      if ((await Notification.requestPermission()) !== "granted") return toast("Notifications are blocked", "Allow them in your phone's settings.");
+      const { key } = await api("push"), sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
+      await api("push", { body: { sub: sub.toJSON() } }); store.set("push", 1); toast("Notifications on");
+    }
+    await load();
+  } catch (e) { toast(e.message || "Couldn't change notifications"); }
 }
+A.logout = async () => {
+  if (queue.length && !await ask({ title: "Log out with a post waiting?", body: "It stays on this phone and sends when you log back in.", ok: "Log out" })) return;
+  try { await api("logout", { body: {} }); } catch (e) { return toast(e.message); } history.replaceState(null, "", "#camera"); signedOut();
+};
+
+/* ---------- admin ---------- */
+let adminUsers = null, invites = null, openMember = null, codes = {};
+const joinLink = (t) => `${location.origin}/#join/${t}`;
+const adminLoad = () => { if (!adminUsers) { adminUsers = []; api("admin/users").then((d) => { adminUsers = d.users; render(); }).catch((e) => toast(e.message)); } if (!invites) { invites = []; api("admin/invites").then((d) => { invites = d.invites; render(); }).catch(() => {}); } };
+const stepper = (k, l, d, lo, hi) => `<div class="srow"><span class="sp">${l}${d ? `<div class="sub small">${d}</div>` : ""}</span><div class="row stps"><button class="stp" data-a="rule" data-v="${k}|-1" ${S.cfg[k] <= lo ? "disabled" : ""} aria-label="${l}: fewer">−</button><b>${S.cfg[k]}</b><button class="stp" data-a="rule" data-v="${k}|1" ${S.cfg[k] >= hi ? "disabled" : ""} aria-label="${l}: more">+</button></div></div>`;
+VIEWS.admin = () => {
+  adminLoad(); const full = isAdmin(), hold = (a, u, icon, t, red) => `<button class="admbtn hold ${red ? "red" : ""}" data-hold="${a}" data-v="${esc(u)}"><i class="hfill"></i><span>${icon} Hold to ${t}</span></button>`;
+  const row = (m) => { const u = m.username, own = u === me(), open = openMember === u && !own, nm = esc(m.name); return `<div data-key="u-${esc(u)}"><button class="lrow admrow ${open ? "open" : ""}" ${own ? "disabled" : `data-a="openMember" data-v="${esc(u)}" aria-expanded="${open}"`}>${av(u)}<span class="sp"><b>${nm}${own ? " (you)" : ""}</b><span class="sub small">@${esc(u)} · ${m.lastSeen ? "seen " + ago(m.lastSeen) : "never logged in"}</span></span>${m.disabled ? '<span class="tag no">Off</span>' : m.role === "admin" ? '<span class="tag ok">Admin</span>' : m.role === "co" ? '<span class="tag">Co-admin</span>' : ""}${own ? "" : '<span class="chev" aria-hidden="true">▾</span>'}</button>
+    ${open ? `<div class="admacts">${codes[u] ? `<div class="admcode"><div class="sub small">One-time code for ${nm}</div><b>${codes[u]}</b><div class="sub small">Send it to them. On the log-in screen they tap “I have a reset code” and choose a new password. Works once, for 24 hours.</div></div>` : ""}
+      ${full || m.role === "member" ? `<button class="admbtn" data-a="resetCode" data-v="${esc(u)}">${I.clock} Reset password</button>` : ""}
+      ${full ? `${m.role === "admin" ? "" : `<button class="admbtn" data-a="setRole" data-v="${esc(u)}|${m.role === "co" ? "member" : "co"}">${I.shield} ${m.role === "co" ? "Remove co-admin" : "Make co-admin"}</button>`}<button class="admbtn" data-a="setRole" data-v="${esc(u)}|${m.role === "admin" ? "member" : "admin"}">${I.shield} ${m.role === "admin" ? "Remove admin" : "Make a second admin"}</button>
+      <button class="admbtn" data-a="disable" data-v="${esc(u)}|${m.disabled ? 0 : 1}">${ic("log-out")} ${m.disabled ? "Turn login back on" : "Turn login off"}</button>${m.disabled ? "" : hold("handOver", u, I.user, `make ${nm} the admin instead of you`)}` : ""}${full || m.role === "member" ? hold("kick", u, I.x, `remove ${nm}`, true) : ""}</div>` : ""}</div>`; };
+  return `${topbar("Admin")}<div class="row head first"><h2 class="sp">Members</h2><span class="sub small">${adminUsers.length || ""}</span></div><div class="card flush">${adminUsers.map(row).join("") || '<p class="sub">Loading…</p>'}</div><p class="sub small">${full ? "Tap someone to reset their password, make them a co-admin, hand over admin or remove them." : "As a co-admin you can invite people, reset passwords and remove members."}</p>
+  <h2>Invite</h2>${invites.map((i) => `<div class="card"><div class="sub small">Invite link · used ${i.used || 0} times · works until ${new Date(i.exp).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</div><b class="wrapit">${esc(joinLink(i.token).replace(/^https?:\/\//, ""))}</b><div class="row pair"><button class="btn sm" data-a="copyInvite" data-v="${esc(i.token)}">Copy link</button><button class="btn ghost sm" data-a="sendInvite" data-v="${esc(i.token)}">Send it</button></div><button class="hlink" data-a="killInvite" data-v="${esc(i.token)}">Turn this link off</button></div>`).join("")}<button class="btn ${invites.length ? "ghost" : "acc"}" data-a="newInvite">Make ${invites.length ? "another" : "an invite"} link</button>
+  ${full ? `<details class="card addm" data-key="addm"><summary>Add someone by hand</summary><form data-form="addUser" novalidate>${field("au", "Username", 'autocapitalize="none" autocomplete="off" spellcheck="false"')}${field("an", "Display name", 'autocomplete="off"')}${field("ap", "Password (8 or more characters)", 'autocomplete="off"')}<button class="btn" type="submit">Add them</button></form></details>
+  <h2>Rules</h2><div class="card flush">${stepper("need", "Friends to approve a post", S.cfg.need ? "Before it counts" : "Posts count straight away; friends can flag them", 0, 10)}${stepper("restDays", "Rest days a week", "", 0, 6)}${stepper("maxHoliday", "Longest time off", "Days", 1, 14)}${stepper("freezeEvery", "Earn a freeze every", "Sessions", 3, 60)}${stepper("flagsPerWeek", "Flags per person", "Each week", 1, 10)}<div class="srow"><span class="sp">Unchecked flags are dropped after</span><b>24h</b></div></div>
+  <form class="card row groupf" data-form="groupName" novalidate>${field("cg", "Group name", `maxlength="30" value="${esc(S.cfg.groupName)}"`, "sp")}<button class="btn sm" type="submit">Save</button></form>
+  <h2>Features</h2><div class="card flush">${FEATURES.map(([k, l]) => sw2("feature", k, l, "", has(k))).join("")}</div><p class="sub small">Changes apply to everyone in ${esc(group())}. Turning something off hides it, and nothing is deleted.</p>` : ""}`;
+};
+A.openMember = (v) => { openMember = openMember === v ? null : v; render(); };
+const adminUser = (u, body, ...ok) => act(null, async () => { await api("admin/users/" + encodeURIComponent(u), { body }); adminUsers = null; }, ...ok);
+A.resetCode = async (u) => { try { codes[u] = (await api(`admin/users/${encodeURIComponent(u)}/code`, { body: {} })).code; render(); toast("Reset code ready", `Send it to ${member(u).name}. It works once, for 24 hours.`); } catch (e) { toast(e.message); } };
+A.setRole = async (v) => { const [u, role] = v.split("|"), n = member(u).name; if (role === "admin" && !await ask({ title: `Make ${n} an admin too?`, body: "They'll be able to change everything, including removing you as admin.", ok: "Make admin" })) return; adminUser(u, { role }, role === "co" ? "Co-admin added" : role === "admin" ? "Admin added" : "Changed", role === "co" ? `${n} can now invite, reset passwords and remove members.` : ""); };
+A.disable = (v) => { const [u, off] = v.split("|"); adminUser(u, { disabled: off === "1" }, off === "1" ? "Login turned off" : "Login turned on"); };
+A.kick = (u) => { openMember = null; const n = member(u).name; act(null, async () => { await api("admin/users/" + encodeURIComponent(u), { method: "DELETE" }); adminUsers = null; }, "Member removed", `${n}'s old posts stay, but they're out of the rankings.`); };
+A.handOver = (u) => { const n = member(u).name; act(null, async () => { await api(`admin/users/${encodeURIComponent(u)}/handover`, { body: {} }); adminUsers = null; openMember = null; go("me"); }, "Admin handed over", `${n} runs the group now.`); };
+A.newInvite = async (v, b) => { b.disabled = true; try { const r = await api("admin/invites", { body: {} }); invites = [r.invite, ...(invites || [])]; if (tab !== "admin") go("admin"); else render(); toast("Invite link ready", "It works for 7 days."); } catch (e) { toast(e.message); } finally { b.disabled = false; } };
+A.copyInvite = async (v) => { try { await navigator.clipboard.writeText(joinLink(v)); toast("Copied", "Paste it into your group chat."); } catch { toast("Couldn't copy", "Press and hold the link to copy it."); } };
+A.sendInvite = (v) => { const text = `Join ${group()} on Let’s Gym`; if (navigator.share) navigator.share({ text, url: joinLink(v) }).catch(() => {}); else open("https://wa.me/?text=" + encodeURIComponent(`${text}: ${joinLink(v)}`), "_blank", "noopener"); };
+A.killInvite = (v, b) => act(b, async () => { await api("admin/invites/" + v, { method: "DELETE" }); invites = null; }, "Link turned off");
+FORMS.addUser = (f) => act($("button", f), async () => { await api("admin/users", { body: { username: $("#au").value, name: $("#an").value, password: $("#ap").value } }); adminUsers = null; f.reset(); }, "Added", "Send them their username and password.");
+FORMS.groupName = (f) => act($("button", f), () => api("admin/settings", { body: { groupName: $("#cg").value } }), "Saved");
+// the numbers move as you tap, and are saved once you stop
+let ruleTimer = null;
+A.rule = (v) => { const [k, d] = v.split("|"); S.cfg[k] = +S.cfg[k] + +d; edits++; changed(); render(); clearTimeout(ruleTimer); ruleTimer = setTimeout(() => act(null, () => api("admin/settings", { body: Object.fromEntries(["need", "restDays", "maxHoliday", "freezeEvery", "flagsPerWeek"].map((x) => [x, S.cfg[x]])) }), "Rules saved"), 900); };
+A.feature = (v) => { flip("feature" + v); const off = S.cfg.off || []; S.cfg.off = has(v) ? [...off, v] : off.filter((x) => x !== v); edits++; changed(); render(); const l = FEATURES.find(([k]) => k === v)[1]; act(null, () => api("admin/settings", { body: { off: S.cfg.off } }), has(v) ? "Turned on" : "Turned off", `${l} ${has(v) ? "is back" : "is hidden"} for everyone.`); };
+
+/* ---------- camera: live photos only ---------- */
+const cam = { on: false, front: store.get("facing", "environment") === "user", dual: !!store.get("dual"), step: 1, first: null, err: "", stream: null };
+let draft = null; // a photo that's been taken but not posted yet
+VIEWS.camera = () => {
+  const s = status(me()), dual = has("dual"), two = cam.step === 2;
+  return `<h1 class="vh">Camera</h1><div class="vf ${cam.on ? "live" : ""} ${cam.front ? "mirror" : ""}"><video playsinline autoplay muted></video><div class="vfframe"><span class="vfgrid"></span>${cam.first ? `<span class="inset"><img src="${cam.first.photo}" alt="Your first photo"></span>` : ""}</div>
+    ${cam.on ? (two ? `<span class="vftip">${cam.front ? "Now a selfie" : "Now your gym shot"}</span>` : "") : `<button class="vfhint" data-a="shoot">${at("cam", 40)}<br>${cam.err ? esc(cam.err) : "Tap to open the camera"}<br><small>${cam.err ? "Tap to try again" : dual && cam.dual ? "Dual is on: gym shot plus a selfie" : dual ? "Turn on Dual to add a selfie" : "Live photos only"}</small></button>`}</div>
+  <div class="cambot"><div class="shutrow">${dual ? `<button class="flip dual ${cam.dual ? "on" : ""}" data-a="dual" aria-pressed="${cam.dual}" aria-label="Dual photo: gym shot plus selfie">${I.dual}<small>Dual</small></button>` : '<span class="flipgap"></span>'}<button class="shutter" data-a="shoot" aria-label="${cam.on ? "Take photo" : "Open the camera"}"><i></i></button><button class="flip" data-a="flip" aria-label="Switch camera">${I.flip}</button></div>
+    <div class="camweek glass slim"><span class="cwn">${at("flame", 18)}<b>${s.current}</b></span><div class="week">${weekDots(me())}</div>${s.day === "n" && S.cfg.restDays ? `<button class="cwrest ${s.restLeft ? "" : "none"}" data-a="${s.restLeft ? "rest" : "noRest"}" aria-label="Take a rest day, ${s.restLeft} left">${I.moon}Rest</button>` : s.day === "r" ? `<button class="cwrest on" data-a="unrest">${I.moon}Undo</button>` : `<span class="cws">${{ g: "Done", p: "Waiting", q: "Flagged", f: "Frozen", h: "Off", n: hoursLeft() + "h left" }[s.day]}</span>`}</div></div>`;
+};
+A.noRest = () => toast("No rest days left", has("freeze") && freezeOf(me()).left ? "Post a gym photo, or use a freeze on your profile." : "Post a gym photo to keep your streak.");
+A.dual = () => { cam.dual = !cam.dual; store.set("dual", cam.dual); if (!cam.dual && cam.step === 2) { cam.step = 1; cam.first = null; } render(); toast(cam.dual ? "Dual on" : "Dual off", cam.dual ? "You'll take a gym shot, then a selfie." : "Just one photo per post."); };
+A.flip = () => { cam.front = !cam.front; if (cam.step === 1) store.set("facing", cam.front ? "user" : "environment"); render(); if (cam.on) startCamera(); };
+let camNo = 0;
+async function startCamera() {
+  const no = ++camNo; cam.err = ""; if (cam.stream) cam.stream.getTracks().forEach((t) => t.stop()); cam.stream = null;
+  const fail = (t) => { cam.on = false; cam.err = t; if (S && tab === "camera") render(); };
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fail("This browser can't open the camera. Use Safari or Chrome.");
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: cam.front ? "user" : "environment", width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    if (no !== camNo || tab !== "camera" || !S) return s.getTracks().forEach((t) => t.stop()); // moved on while it was starting
+    cam.stream = s; cam.on = true; store.set("camok", 1); render(); const v = $(".vf video"); v.srcObject = s; v.play().catch(() => {});
+  } catch (e) { if (no !== camNo) return; if (e.name === "NotAllowedError") store.del("camok"); fail(e.name === "NotAllowedError" ? "Camera access is off. Allow it in your phone's settings." : "Couldn't start the camera. Is another app using it?"); }
+}
+function stopCamera() { camNo++; if (cam.stream) cam.stream.getTracks().forEach((t) => t.stop()); cam.stream = null; if (cam.on) { cam.on = false; if (S && tab === "camera") render(); } }
+A.shoot = async () => {
+  if (!cam.on) return startCamera(); const v = $(".vf video"); if (!v.videoWidth) return;
+  const takenAt = Date.now(), W = 1080, H = 1350, c = document.createElement("canvas"); c.width = W; c.height = H; const g = c.getContext("2d");
+  // take exactly what's inside the frame on screen
+  const b = v.getBoundingClientRect(), f = $(".vfframe").getBoundingClientRect(), k = Math.max(b.width / v.videoWidth, b.height / v.videoHeight), ox = (v.videoWidth - b.width / k) / 2, oy = (v.videoHeight - b.height / k) / 2;
+  g.save(); if (cam.front) { g.translate(W, 0); g.scale(-1, 1); }
+  g.drawImage(v, ox + (f.left - b.left) / k, oy + (f.top - b.top) / k, f.width / k, f.height / k, 0, 0, W, H); g.restore(); buzz(20);
+  if (cam.step === 2 && cam.first) { // the second photo of a dual post sits small in the corner
+    const s = document.createElement("canvas"); s.width = 540; s.height = 720; s.getContext("2d").drawImage(c, 33.75, 0, 1012.5, 1350, 0, 0, 540, 720); draft = { ...cam.first, photo2: s.toDataURL("image/jpeg", 0.8) }; cam.front = store.get("facing", "environment") === "user"; cam.step = 1; cam.first = null; return go("post");
+  }
+  await stamp(g, W, H, takenAt); const shot = { photo: c.toDataURL("image/jpeg", 0.82), takenAt, tags: [], type: "", other: false, pb: false };
+  if (has("dual") && cam.dual) { cam.first = shot; cam.step = 2; cam.front = !cam.front; render(); startCamera(); } else { draft = shot; go("post"); }
+};
+// The date and time go onto the photo itself, so they can't be changed afterwards.
+async function stamp(g, W, H, t) {
+  try { await document.fonts.load('600 40px "Inter Tight"'); } catch { /* system font */ }
+  const text = `${new Date(t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" })} · ${clock(t)}`;
+  g.font = '600 38px "Inter Tight", sans-serif'; const w = g.measureText(text).width + 48; g.fillStyle = "rgba(0,0,0,.55)"; g.beginPath(); g.roundRect(28, H - 94, w, 66, 24); g.fill(); g.fillStyle = "#fff"; g.textBaseline = "middle"; g.fillText(text, 52, H - 60);
+}
+VIEWS.post = () => {
+  const d = draft; if (!d) return ""; const used = {}; for (const w of allWorkouts()) if (w.user === me()) used[w.activity] = (used[w.activity] || 0) + 1; // your own most-used types come first
+  const types = [...TYPES.map(([n]) => n), ...ownActs()].sort((a, b) => (used[b] || 0) - (used[a] || 0)), mates = S.members.filter((m) => m.username !== me());
+  return `${topbar("Preview").replace('data-a="back"', 'data-a="retake"').replace('aria-label="Back"', 'aria-label="Retake"')}
+  <div class="photo prev"><img src="${d.photo}" alt="Your photo">${d.photo2 ? `<span class="inset"><img src="${d.photo2}" alt="Your selfie"></span>` : ""}</div>${d.photo2 ? '<button class="chip rmself" data-a="dropSelfie">Remove selfie</button>' : ""}
+  <div class="sub lab">Workout (optional)</div><div class="chips types">${types.map((n) => `<button class="chip ${d.type === n && !d.other ? "on" : ""}" data-key="t-${esc(n)}" data-a="type" data-v="${esc(n)}" aria-pressed="${d.type === n && !d.other}">${esc(n)}</button>`).join("")}<button class="chip ${d.other ? "on" : ""}" data-key="t-other" data-a="typeOther" aria-pressed="${d.other}">Other</button></div>
+  <div data-key="other" ${d.other ? "" : "hidden"}>${field("oth", "What did you do?", 'maxlength="30" placeholder="e.g. Padel"')}<button class="hlink" data-a="saveType">Save it for next time</button></div>
+  ${has("tag") && mates.length ? `<div class="sub lab">Trained with anyone? Tag them</div><div class="chips">${mates.map((m) => { const on = d.tags.includes(m.username); return `<button class="chip tagc ${on ? "on" : ""}" data-a="tag" data-v="${esc(m.username)}" aria-pressed="${on}">${av(m.username, "mini2")} ${esc(m.name)}</button>`; }).join("")}</div>${d.tags.length ? '<div class="sub small">It counts for them too once they confirm they were there.</div>' : ""}` : ""}
+  <button class="chip pbchip ${d.pb ? "on" : ""}" data-a="pb" aria-pressed="${d.pb}">🏆 New PB</button><div data-key="pbf" ${d.pb ? "" : "hidden"}>${field("pbt", "What was it?", `maxlength="60" placeholder="e.g. ${units() === "lb" ? "Squat 265lb" : "Squat 120kg"}, or 5k in 24:10"`)}</div>
+  ${field("cap", "Caption (optional)", 'maxlength="280" placeholder="How did it go?"')}<p class="err" id="perr" role="alert"></p><button class="btn acc" data-a="publish">Post to ${esc(group())}</button><p class="note">${S.cfg.need ? "It counts once your friends say it looks real. Your streak is safe until then." : "It counts straight away."}</p>`;
+};
+A.retake = () => { draft = null; cam.step = 1; cam.first = null; go("camera"); };
+A.dropSelfie = () => { delete draft.photo2; render(); };
+A.type = (v) => { draft.type = draft.type === v && !draft.other ? "" : v; draft.other = false; render(); };
+A.typeOther = () => { draft.other = !draft.other; render(); if (draft.other) $("#oth").focus(); };
+A.saveType = async () => { const t = $("#oth").value.trim(); if (!t) return $("#oth").focus(); try { if (!known(t)) await saveAct(t); draft.type = [...TYPES.map(([n]) => n), ...ownActs()].find((x) => x.toLowerCase() === t.toLowerCase()) || t; draft.other = false; $("#oth").value = ""; render(); } catch (e) { toast(e.message); } };
+A.tag = (v) => { draft.tags = draft.tags.includes(v) ? draft.tags.filter((x) => x !== v) : [...draft.tags, v]; render(); };
+A.pb = () => { draft.pb = !draft.pb; render(); if (draft.pb) $("#pbt").focus(); };
+A.publish = async (v, b) => {
+  const d = draft, err = (t) => { $("#perr").textContent = t; }, activity = d.other ? $("#oth").value.trim() : d.type, pb = d.pb ? $("#pbt").value.trim() : "";
+  if (d.other && !activity) return err("Type what you did, or pick one of the workouts."); if (d.pb && !pb) return err("Say what your PB was, or turn it off.");
+  b.disabled = true;
+  // saved on the phone first, then sent, so losing signal never loses the photo
+  const q = { cid: newId(), user: me(), created: Date.now(), body: { activity, note: $("#cap").value, photo: d.photo, photo2: d.photo2, small: await squarePhoto(d.photo, 360).catch(() => undefined), date: new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(d.takenAt)), takenAt: d.takenAt, tags: d.tags, pb } };
+  await outbox.put(q); queue.push(q); draft = null; changed(); location.replace("#feed"); flush();
+};
 
 /* ---------- sharing and celebrating ---------- */
-async function doShare(btn, card, text) {
+async function doShare(btn, o, text) {
   if (btn) btn.disabled = true;
-  try { const r = await shareImage(await drawCard({ group: S.cfg.groupName, ...card }), text); if (r === "saved") toast("Picture saved"); }
-  catch { toast("Couldn't make the picture"); } finally { if (btn) btn.disabled = false; }
+  try { if ((await shareImage(await drawCard({ group: group(), ...o }), text)) === "saved") toast("Picture saved"); } catch { toast("Couldn't make the picture"); } finally { if (btn) btn.disabled = false; }
 }
 // what the streak is on a post's day, counting the post itself even if it's still waiting for votes
 const streakWith = (w) => (w.status === "denied" ? 0 : streak({ ...heldDays(w.user), [w.date]: 1 }, offOf(w.user), w.date, S.cfg.restDays).current);
-const sharePost = (w, btn) => { const n = streakWith(w); return doShare(btn, { photo: `/api/photo/${w.photo}`, big: n || null, label: "day streak", title: w.pb ? `New PB: ${pbText(w.pb)}` : w.activity || "Workout", sub: dayLabel(w.date) === "Today" ? new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }) : dayLabel(w.date) }, `Day ${n} 🔥`); };
-const shareStreak = (btn) => { const s = status(S.me.username), last = allWorkouts().find((w) => w.user === S.me.username && w.status === "approved"); return doShare(btn, { photo: last ? `/api/photo/${last.photo}` : null, big: s.current, label: "day streak", title: S.me.name, sub: `Best: ${s.best} days` }, `${s.current} days 🔥`); };
-// After the first post of the day: what it does for the streak.
+const sharePost = (w, b) => { const n = streakWith(w); return doShare(b, { photo: `/api/photo/${w.photo}`, big: n || null, label: "day streak", title: w.pb ? `New PB: ${pbText(w.pb)}` : w.activity || "Workout", sub: fmt(w.date, { weekday: "long", day: "numeric", month: "long" }) }, `Day ${n} 🔥`); };
+const shareStreak = (b) => { const s = status(me()), last = allWorkouts().find((w) => w.user === me() && w.status === "approved"); return doShare(b, { photo: last ? `/api/photo/${last.photo}` : null, big: s.current, label: "day streak", title: S.me.name, sub: `Best: ${s.best} days` }, `${s.current} days 🔥`); };
 function posted(w) {
-  const mine = S.workouts.filter((x) => x.user === S.me.username && x.date === w.date), n = streakWith(w);
-  if (mine.length > 1 || topLayer()) return toast(w.status === "approved" ? "Posted 🔥" : "Posted. Waiting for the squad");
-  const need = needFor("w", S.me.username);
-  sheet(`<div class="posted"><div class="big">${ic("flame")}<b>${n}</b></div><h2>${n === 1 ? "day down. You're off" : "days in a row"}</h2>
-    <p class="mute">${w.status === "approved" ? "Counted. See you tomorrow." : `Counts as soon as ${need === 1 ? "someone approves" : `${need} people approve`} it. Your streak is safe until then.`}</p>${weekStrip(S.me.username)}
-    <div class="btns" style="margin-top:14px"><button class="btn" id="ps">${ic("share")}Share</button><button class="btn pri" data-close>Done</button></div></div>`, (el) => { $("#ps", el).onclick = (e) => sharePost(w, e.currentTarget); });
+  const again = S.workouts.filter((x) => x.user === me() && x.date === w.date && x.status !== "denied").length > 1, ok = w.status === "approved", n = streakWith(w), need = needFor("w", me());
+  if (again || topLayer()) return toast("Posted!", ok ? "It counts already." : "Waiting for a yes from the group.");
+  overlay("donepage", "Posted", `<div class="donebox"><div class="tickring ${ok ? "ok" : ""}">${at("check", 40)}</div><h1>Posted!</h1><div class="streak"><span class="big">${n}</span><span class="unit">${n === 1 ? "day down. You're off" : "days in a row"}</span></div><p class="sub">${ok ? "It counts straight away." : `It counts once ${need === 1 ? "a friend says" : `${need} friends say`} it looks real. Your streak is safe until then.`}</p><div class="card"><div class="week">${weekDots(me())}</div></div><button class="btn" data-close>View in feed</button><button class="btn ghost" data-share>${ic("share")} Share</button></div>`, (v) => { $("[data-share]", v).onclick = (e) => sharePost(w, e.currentTarget); }, () => celebrate());
 }
 // A new badge since you last looked gets its own moment.
 function celebrate() {
-  const mine = S.badges[S.me.username] || {}, now = Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, v.n || 1])), seen = store.get("badges");
-  store.set("badges", now);
-  if (!seen || topLayer() || document.hidden) return;
-  const fresh = Object.keys(now).filter((k) => BADGES[k] && now[k] > (seen[k] || 0)); if (!fresh.length) return;
-  const k = fresh.sort((a, b) => (BADGES[b].streak || BADGES[b].total || 0) - (BADGES[a].streak || BADGES[a].total || 0))[0], b = BADGES[k];
-  buzz(40);
-  sheet(`<div class="posted badge"><div class="medal" aria-hidden="true">${b.e}</div><h2>${esc(b.t)}</h2><p class="mute">${esc(b.d)}. The squad can see it in the feed.</p>
-    <div class="btns" style="margin-top:16px"><button class="btn" id="bs">${ic("share")}Share</button><button class="btn pri" data-close>Nice</button></div></div>`, (el) => { $("#bs", el).onclick = (e) => doShare(e.currentTarget, { emoji: b.e, title: b.t, sub: `${S.me.name} · ${b.d}` }, b.t); });
-}
-async function openInstall(why = "") {
-  if (installEvent) { const ev = installEvent; installEvent = null; ev.prompt(); const r = await ev.userChoice.catch(() => ({})); if (r.outcome === "accepted") toast("Added. Open it from your Home Screen"); render(); return; }
-  const steps = ios() ? [["share", "Tap the Share button in Safari's toolbar"], ["plus", "Scroll down and tap Add to Home Screen"], ["flame", "Open Squad Streak from your Home Screen and log in"]]
-    : [["settings", "Open your browser's menu (the three dots)"], ["plus", "Tap Install app or Add to Home screen"], ["flame", "Open Squad Streak from your Home Screen"]];
-  sheet(`<h2>Add to your Home Screen</h2>${why ? `<p class="mute">${esc(why)}</p>` : ""}<ol class="howto">${steps.map(([i, t]) => `<li>${ic(i)}<span>${t}</span></li>`).join("")}</ol><button class="btn pri full" data-close>Got it</button>`);
+  const now = Object.fromEntries(Object.entries(S.badges[me()] || {}).map(([k, v]) => [k, v.n || 1])), seen = store.get("badges"); if (topLayer() || document.hidden) return; store.set("badges", now); if (!seen || !has("badges")) return;
+  const k = Object.keys(now).filter((x) => BADGES[x] && now[x] > (seen[x] || 0)).sort((a, b) => (BADGES[b].streak || BADGES[b].total || 0) - (BADGES[a].streak || BADGES[a].total || 0))[0]; if (!k) return;
+  const b = BADGES[k]; buzz(40);
+  overlay("unl", "Badge unlocked", `${confetti(36)}<div class="unlbox"><div class="rays"></div><div class="bigb">${badgeSvg(k, 150)}</div><div class="over">Badge unlocked</div><h1>${b.t}</h1><p>${b.d}</p><button class="btn acc" data-close>Let's go</button><button class="btn glass" data-share>${ic("share")} Share</button></div>`, (v) => { $("[data-share]", v).onclick = (e) => doShare(e.currentTarget, { emoji: b.e, title: b.t, sub: `${S.me.name} · ${b.d}` }, b.t); });
 }
 
-/* ---------- camera: live photos only ---------- */
-// Takes a 4:5 photo from the live camera and stamps the date, time and name on it. No gallery uploads.
-async function openCamera() {
-  if ($(".cam")) return;
-  const cam = document.createElement("div"); cam.className = "cam"; cam.setAttribute("role", "dialog"); cam.setAttribute("aria-label", "Camera"); cam.tabIndex = -1;
-  cam.innerHTML = `<div class="finder"><video playsinline autoplay muted></video></div><canvas hidden></canvas>
-    <div class="cam-top"><button class="cbtn" data-c="close" aria-label="Close camera">${ic("x")}</button><span class="cam-msg" role="status"></span><button class="cbtn" data-c="flip" aria-label="Switch camera">${ic("repeat")}</button></div>
-    <div class="cam-bot"><button class="btn hide" data-c="retry">Try again</button><button class="snap" data-c="snap" aria-label="Take photo"></button></div>`;
-  document.body.append(cam);
-  const video = $("video", cam), msg = $(".cam-msg", cam);
-  let stream = null, facing = store.get("facing", "user"), shot = false;
-  const stop = () => stream && stream.getTracks().forEach((t) => t.stop());
-  const close = openLayer(cam, () => { stop(); cam.remove(); document.removeEventListener("visibilitychange", onShow); });
-  // phones cut the camera when you switch apps: let go of it, then start again on the way back
-  const onShow = () => { if (shot) return; if (document.hidden) stop(); else start(); };
-  document.addEventListener("visibilitychange", onShow);
-  const problem = (t) => { msg.textContent = t; $('[data-c="retry"]', cam).classList.remove("hide"); $(".snap", cam).classList.add("hide"); };
-  async function start() {
-    stop();
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { problem("This browser can't open the camera. Open the app in Safari or Chrome."); return; }
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1440 }, height: { ideal: 1440 } }, audio: false });
-      video.srcObject = stream; video.classList.toggle("mirror", facing === "user"); msg.textContent = "";
-      if (!cam.isConnected) return stop();
-      $('[data-c="retry"]', cam).classList.add("hide"); $(".snap", cam).classList.remove("hide");
-    } catch (e) { problem(e.name === "NotAllowedError" ? "Camera access is off. Allow it in your phone's settings for this app, then try again." : "Couldn't start the camera. Is another app using it?"); }
-  }
-  cam.querySelector('[data-c="close"]').onclick = close;
-  cam.querySelector('[data-c="flip"]').onclick = () => { facing = facing === "user" ? "environment" : "user"; store.set("facing", facing); start(); };
-  cam.querySelector('[data-c="retry"]').onclick = start;
-  cam.querySelector('[data-c="snap"]').onclick = async () => {
-    if (!video.videoWidth) return;
-    const takenAt = Date.now(), c = $("canvas", cam), W = 1080, H = 1350;
-    c.width = W; c.height = H; const g = c.getContext("2d");
-    const vw = video.videoWidth, vh = video.videoHeight, k = Math.max(W / vw, H / vh), sw = W / k, sh = H / k;
-    g.save(); if (facing === "user") { g.translate(W, 0); g.scale(-1, 1); }
-    g.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H); g.restore();
-    buzz(20); shot = true;
-    await stamp(g, W, H, takenAt);
-    stop();
-    compose(c.toDataURL("image/jpeg", 0.82), takenAt, cam, close, start);
-  };
-  start();
+/* ---------- welcome, joining and logging in ---------- */
+let authTab = "log", invite = null, authMsg = "";
+const LOGO = '<img class="wlogo" src="/icons/logo.svg" alt="" width="112" height="112">';
+function renderWelcome(msg = authMsg) {
+  authMsg = ""; const d = $("#dock"); if (d) d.hidden = true; shownTab = null; render.last = null;
+  const join = authTab === "new", reset = authTab === "code", inv = invite;
+  morph(app, `<div class="scr nonav welcome" data-key="welcome"><div class="whead">${LOGO}<h1>Let’s Gym</h1>${inv ? `<div class="invpill"><span class="av" style="background:var(--acc)">${esc(inv.by[0].toUpperCase())}</span><span><b>${esc(inv.by)}</b> invited you to <b>${esc(inv.group)}</b></span></div>` : '<p class="sub">Gym streaks with your mates. Post a photo every gym day and keep the streak alive.</p>'}</div>
+    ${reset ? "" : `<div class="seg"><button class="${join ? "on" : ""}" data-a="authtab" data-v="new">Create account</button><button class="${join ? "" : "on"}" data-a="authtab" data-v="log">Log in</button></div>`}
+    ${join && !inv ? `<form class="card" data-form="link" data-key="f-link" novalidate><b>Paste your invite link</b><p class="sub small">Whoever runs your group can send you one. It starts with ${esc(location.host)}.</p>${field("jl", "Invite link", 'autocapitalize="none" autocomplete="off" spellcheck="false"')}<p class="err" role="alert">${esc(msg)}</p><button class="btn acc" type="submit">Next</button></form>`
+    : `<form class="card" data-form="${join ? "join" : reset ? "reset" : "login"}" data-key="f-${authTab}" novalidate>${reset ? '<b>Choose a new password</b><p class="sub small">Use the one-time code your admin sent you.</p>' : ""}${join ? field("jn", "Your name", 'maxlength="30" autocomplete="given-name"') : ""}${field("un", "Username", 'autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"')}${reset ? field("rc", "Reset code", 'autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" placeholder="ABCD-2345"') : ""}${field("pw", join ? "Make a password" : reset ? "New password" : "Password", `type="password" autocomplete="${join || reset ? "new" : "current"}-password" ${join || reset ? 'placeholder="At least 8 characters"' : ""}`)}
+      <p class="err" role="alert">${esc(msg)}</p><button class="btn acc" type="submit">${join ? `Join ${esc(inv.group)}` : reset ? "Save and log in" : "Log in"}</button>${join ? "" : `<button type="button" class="hlink mid" data-a="forgot">${reset ? "Back to log in" : "Forgot your password? I have a reset code"}</button>`}</form>`}</div>`);
 }
-async function stamp(g, W, H, t) {
-  try { await document.fonts.load('800 60px "Barlow Condensed"'); } catch {}
-  const grad = g.createLinearGradient(0, H - 260, 0, H); grad.addColorStop(0, "rgba(0,0,0,0)"); grad.addColorStop(1, "rgba(0,0,0,.6)");
-  g.fillStyle = grad; g.fillRect(0, H - 260, W, 260);
-  const d = new Date(t), tz = "Europe/London";
-  const date = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: tz }).toUpperCase();
-  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: tz });
-  g.fillStyle = "#fff"; g.textBaseline = "alphabetic";
-  g.font = '800 92px "Barlow Condensed", sans-serif'; g.fillText(time, 44, H - 92);
-  g.font = '700 40px "Barlow Condensed", sans-serif'; g.fillText(date, 46, H - 44);
-  g.textAlign = "right"; g.fillStyle = "#8fb0ff"; g.font = '800 40px "Barlow Condensed", sans-serif'; g.fillText((S.me.name || S.me.username).toUpperCase(), W - 44, H - 44); g.textAlign = "left";
+A.authtab = (v) => { const p = $(".seg button.on"), was = [p && [p.offsetLeft, p.offsetTop, p.offsetWidth, p.offsetHeight]]; authTab = v; renderWelcome(); glide(was); };
+A.forgot = () => { authTab = authTab === "code" ? "log" : "code"; renderWelcome(authTab === "code" ? "" : ""); };
+async function enter(f, send, hello) {
+  const b = $("button[type=submit]", f), e = $(".err", f); b.disabled = true; e.textContent = "";
+  try { await send(); if (hello) store.set("badges", {}); if (!/^#(post|u)\//.test(location.hash) && !PAGES[location.hash.slice(1)]) history.replaceState(null, "", "#camera"); await start(); if (hello) toast(...hello()); } catch (err) { e.textContent = err.message; b.disabled = false; }
 }
-function compose(photo, takenAt, cam, closeCam, restart) {
-  let type = null;
-  // your own most-used types come first
-  const used = {}; for (const w of allWorkouts()) if (w.user === S.me.username) used[w.activity] = (used[w.activity] || 0) + 1;
-  cam.innerHTML = `<div class="compose">
-    <div class="cam-top"><button class="cbtn" data-c="retake" aria-label="Retake">${ic("chevron-left")}</button><span></span><span></span></div>
-    <img class="shot" src="${photo}" alt="Your photo">
-    <div class="compose-bot">
-      <div class="types" role="group" aria-label="Workout type (optional)" id="ctypes"></div>
-      <div class="hide" id="cother"><input class="in cap-in" id="cain" maxlength="30" placeholder="What did you do? e.g. Padel" aria-label="Your activity" style="margin-bottom:6px"><div id="csave"></div></div>
-      <div class="types" role="group" aria-label="Trained with (optional)"><span class="tlabel">With</span>${S.members.filter((m) => m.username !== S.me.username).map((m) => `<button class="opt" aria-pressed="false" data-tag="${esc(m.username)}">${avatar(m.username, "xs")}${esc(m.name)}</button>`).join("")}
-        <button class="opt pbopt" aria-pressed="false" id="pbt">🏆 New PB</button></div>
-      <input class="in cap-in hide" id="pbin" maxlength="60" placeholder="Your PB, e.g. ${units() === "lb" ? "Squat 265lb" : "Squat 120kg"} or 5k in 24:10" aria-label="Personal best" style="margin-bottom:8px">
-      <div class="row"><input class="in cap-in" id="cap" maxlength="280" placeholder="Add a caption…" aria-label="Caption">
-      <button class="send" id="send" aria-label="Post">${ic("arrow-up")}</button></div>
-      <p class="err" id="err"></p>
-    </div></div>`;
-  // Workout types: the usual ones, then your own saved activities, then "Other" to type something new.
-  let other = false;
-  const ownActs = () => (S.me.acts || []).filter((x) => !TYPES.some(([n]) => n.toLowerCase() === x.toLowerCase()));
-  const paintTypes = () => {
-    const row = $("#ctypes", cam), x = row.scrollLeft;
-    row.innerHTML = `<button class="opt" aria-pressed="${other}" id="cot">${ic("plus")}Other</button>`
-      + [...ownActs().map((n) => [n, typeIcon(n)]), ...TYPES].sort((a, b) => (used[b[0]] || 0) - (used[a[0]] || 0)).map(([n, i]) => `<button class="opt" aria-pressed="${n === type && !other}" data-t="${esc(n)}">${ic(i)}${esc(n)}</button>`).join("");
-    row.scrollLeft = x;
-    cam.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { const was = type === b.dataset.t && !other; other = false; type = was ? null : b.dataset.t; $("#cother", cam).classList.add("hide"); paintTypes(); });
-    $("#cot", cam).onclick = () => { other = !other; if (other) type = null; $("#cother", cam).classList.toggle("hide", !other); paintTypes(); if (other) $("#cain", cam).focus(); };
-  };
-  const paintSave = () => {
-    const t = $("#cain", cam).value.trim(), saved = (S.me.acts || []).some((x) => x.toLowerCase() === t.toLowerCase()) || TYPES.some(([n]) => n.toLowerCase() === t.toLowerCase());
-    $("#csave", cam).innerHTML = t && !saved ? `<button type="button" class="linkbtn" id="cadd" style="margin:0 0 8px;color:#fff">${ic("plus")}Save “${esc(t)}” to my activities for next time</button>` : "";
-    const b = $("#cadd", cam); if (b) b.onclick = async () => {
-      b.disabled = true;
-      try { const r = await api("me/acts", { body: { add: t } }); S.me.acts = r.acts; type = r.acts.find((x) => x.toLowerCase() === t.toLowerCase()) || t; other = false; $("#cain", cam).value = ""; $("#cother", cam).classList.add("hide"); paintTypes(); $("#ctypes", cam).scrollLeft = 0; paintSave(); toast(`${t} saved for next time`); }
-      catch (e) { toast(e.message); b.disabled = false; }
-    };
-  };
-  $("#cain", cam).oninput = paintSave;
-  paintTypes();
-  cam.querySelectorAll("[data-tag]").forEach((b) => b.onclick = () => b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"));
-  $("#pbt", cam).onclick = (e) => { const on = e.currentTarget.getAttribute("aria-pressed") !== "true"; e.currentTarget.setAttribute("aria-pressed", on); $("#pbin", cam).classList.toggle("hide", !on); if (on) $("#pbin", cam).focus(); };
-  cam.querySelector('[data-c="retake"]').onclick = () => { closeCam(); openCamera(); };
-  $("#send", cam).onclick = async (e) => {
-    const btn = e.currentTarget; btn.disabled = true; btn.classList.add("busy");
-    try {
-      const d = new Date(takenAt), date = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(d);
-      const tags = [...cam.querySelectorAll('[data-tag][aria-pressed="true"]')].map((x) => x.dataset.tag);
-      const pb = $("#pbt", cam).getAttribute("aria-pressed") === "true" ? $("#pbin", cam).value.trim() : "";
-      if ($("#pbt", cam).getAttribute("aria-pressed") === "true" && !pb) throw new Error("Say what your PB was, or turn PB off");
-      const activity = other ? $("#cain", cam).value.trim() : type || "";
-      if (other && !activity) throw new Error("Type what you did, or pick one of the types");
-      // saved on the phone first, then sent, so losing signal never loses the photo
-      const q = { cid: newId(), user: S.me.username, created: Date.now(), body: { activity, note: $("#cap", cam).value, photo, small: await squarePhoto(photo, 360).catch(() => undefined), date, takenAt, tags, pb } };
-      await outbox.put(q); queue.push(q);
-      closeCam(); tab = "feed"; history.replaceState(null, "", "#feed"); changed(); render(); window.scrollTo(0, 0);
-      flush();
-    } catch (err) { $("#err", cam).textContent = err.message; btn.disabled = false; btn.classList.remove("busy"); }
-  };
-}
-
-// Standard activities everyone sees; anything else each person adds to their own list.
-const STANDARD = ["Running", "Gym", "Walking"];
-function openEvent(prefill = "") {
-  sheet(`<h2>Suggest a session</h2>
-    <div class="types wrapit" id="et"></div>
-    <div class="fld"><input class="in" id="eo" maxlength="30" placeholder="Something else? Type it here" aria-label="Activity" value="${esc(prefill)}"></div>
-    <div id="esave"></div>
-    <div class="grid2 fld"><div><label class="f" for="ed">Date</label><input class="in" id="ed" type="date" min="${S.today}" value="${addDays(S.today, 1)}"></div><div><label class="f" for="etm">Time</label><input class="in" id="etm" type="time" value="19:00"></div></div>
-    <div class="fld"><input class="in" id="ep" maxlength="80" placeholder="Where (optional)" aria-label="Where"></div>
-    <div class="fld"><input class="in" id="en" maxlength="280" placeholder="Note (optional)" aria-label="Note"></div>
-    <div class="li" style="min-height:48px"><div><b>Repeat every week</b><div class="mute small">Same day and time, e.g. football every Tuesday</div></div><button class="sw" role="switch" aria-checked="false" id="erep" aria-label="Repeat every week"></button></div>
-    <p class="err" id="eerr"></p>
-    <button class="btn pri full" id="esend">Send to the squad</button>
-    <p class="mute small" style="margin-top:8px;text-align:center">Everyone gets a notification, then a reminder every hour until they reply.</p>`, (el, close) => {
-    let a = prefill ? "" : STANDARD[0];
-    const list = () => [...STANDARD, ...(S.me.acts || []).filter((x) => !STANDARD.some((y) => y.toLowerCase() === x.toLowerCase()))];
-    const inList = (t) => list().some((x) => x.toLowerCase() === t.toLowerCase());
-    const chips = () => {
-      $("#et", el).innerHTML = list().map((n) => {
-        const own = !STANDARD.includes(n);
-        return `<span class="optw"><button type="button" class="opt ${own ? "own" : ""}" aria-pressed="${n === a}" data-a="${esc(n)}">${ic(typeIcon(n))}${esc(n)}</button>${own ? `<button type="button" class="optx" data-rm="${esc(n)}" aria-label="Remove ${esc(n)} from your list">${ic("x")}</button>` : ""}</span>`;
-      }).join("");
-      el.querySelectorAll("[data-a]").forEach((b) => b.onclick = () => { a = b.dataset.a; $("#eo", el).value = ""; chips(); saveBtn(); });
-      el.querySelectorAll("[data-rm]").forEach((b) => b.onclick = async () => {
-        try { const r = await api("me/acts", { body: { remove: b.dataset.rm } }); S.me.acts = r.acts; if (a === b.dataset.rm) a = STANDARD[0]; chips(); toast("Removed from your list"); } catch (e) { toast(e.message); }
-      });
-    };
-    // Typing something new offers to save it to your list for next time
-    const saveBtn = () => {
-      const t = $("#eo", el).value.trim();
-      $("#esave", el).innerHTML = t && !inList(t) ? `<button type="button" class="linkbtn" id="eadd" style="margin-top:8px">${ic("plus")}Add “${esc(t)}” to my activities</button>` : "";
-      const b = $("#eadd", el); if (b) b.onclick = async () => {
-        b.disabled = true;
-        try { const r = await api("me/acts", { body: { add: t } }); S.me.acts = r.acts; a = r.acts.find((x) => x.toLowerCase() === t.toLowerCase()) || t; $("#eo", el).value = ""; chips(); saveBtn(); toast(`Added ${t} to your activities`); }
-        catch (e) { toast(e.message); b.disabled = false; }
-      };
-    };
-    $("#eo", el).oninput = () => { const t = $("#eo", el).value.trim(); if (t) { a = ""; chips(); } else if (!a) { a = STANDARD[0]; chips(); } saveBtn(); };
-    chips(); saveBtn();
-    $("#erep", el).onclick = (ev) => ev.currentTarget.setAttribute("aria-checked", ev.currentTarget.getAttribute("aria-checked") !== "true");
-    $("#esend", el).onclick = async (e) => {
-      const btn = e.currentTarget;
-      const activity = $("#eo", el).value.trim() || a;
-      if (!activity) { $("#eerr", el).textContent = "Pick or type an activity"; return; }
-      btn.disabled = true;
-      try { await api("events", { body: { activity, date: $("#ed", el).value, time: $("#etm", el).value, place: $("#ep", el).value, note: $("#en", el).value, repeat: $("#erep", el).getAttribute("aria-checked") === "true" ? "weekly" : "" } }); close(); toast("Sent to the squad"); await load(); }
-      catch (err) { $("#eerr", el).textContent = err.message; btn.disabled = false; }
-    };
-  });
-}
-function openTimeOff() {
-  const need = majority(others(S.me.username)), max = Math.min(14, S.cfg.maxHoliday);
-  sheet(`<h2>Ask for time off</h2>
-    <div class="types wrapit">${Object.entries(OFF).map(([k, [l, i]], n) => `<button type="button" class="opt" aria-pressed="${n === 0}" data-k="${k}">${ic(i)}${l}</button>`).join("")}</div>
-    <div class="grid2 fld"><div><label class="f" for="hf">From</label><input class="in" id="hf" type="date" min="${addDays(S.today, -7)}" value="${S.today}"></div><div><label class="f" for="ht">To</label><input class="in" id="ht" type="date" min="${addDays(S.today, -7)}" value="${addDays(S.today, 2)}"></div></div>
-    <div class="fld"><input class="in" id="hr" maxlength="200" placeholder="Note for the squad (optional)" aria-label="Note"></div>
-    <p class="mute small" style="margin-top:8px">Up to ${max} days. Needs ${need} yes vote${need === 1 ? "" : "s"} from the rest of the group within 48 hours.</p>
-    <p class="err" id="herr"></p>
-    <button class="btn pri full" id="hsend">Ask the squad</button>`, (el, close) => {
-    let kind = "holiday";
-    el.querySelectorAll("[data-k]").forEach((b) => b.onclick = () => { el.querySelectorAll("[data-k]").forEach((x) => x.setAttribute("aria-pressed", x === b)); kind = b.dataset.k; });
-    $("#hsend", el).onclick = async (e) => {
-      const btn = e.currentTarget; btn.disabled = true;
-      try { const r = await api("holidays", { body: { kind, from: $("#hf", el).value, to: $("#ht", el).value, reason: $("#hr", el).value } }); close(); toast(r.holiday.status === "approved" ? "Approved" : "Sent. Voting closes in 48 hours"); await load(); }
-      catch (err) { $("#herr", el).textContent = err.message; btn.disabled = false; }
-    };
-  });
-}
-
-function openChallenge() {
-  const mEnd = new Date(S.today.slice(0, 8) + "01T12:00:00Z"); mEnd.setUTCMonth(mEnd.getUTCMonth() + 1); mEnd.setUTCDate(0);
-  sheet(`<h2>New challenge</h2>
-    <div class="seg" role="group" aria-label="Type" id="ctype"><button class="on" data-ty="most">Most days wins</button><button data-ty="target">Hit a target</button></div>
-    <div class="fld"><input class="in" id="cti" maxlength="60" placeholder="Name, e.g. Most days in January" aria-label="Challenge name"></div>
-    <div class="grid2 fld"><div><label class="f" for="cf">From</label><input class="in" id="cf" type="date" value="${S.today}"></div><div><label class="f" for="cto">To</label><input class="in" id="cto" type="date" min="${S.today}" value="${mEnd.toISOString().slice(0, 10)}"></div></div>
-    <div class="fld hide" id="ctw"><label class="f" for="ctg">Target training days</label><input class="in" id="ctg" type="number" min="1" max="92" value="12" inputmode="numeric"></div>
-    <p class="mute small" style="margin-top:8px" id="chelp">Whoever trains the most days wins a badge.</p>
-    <p class="err" id="cerr"></p>
-    <button class="btn pri full" id="csend">Start challenge</button>`, (el, close) => {
-    let type = "most";
-    el.querySelectorAll("[data-ty]").forEach((b) => b.onclick = () => {
-      type = b.dataset.ty; el.querySelectorAll("[data-ty]").forEach((x) => x.classList.toggle("on", x === b));
-      $("#ctw", el).classList.toggle("hide", type !== "target");
-      $("#chelp", el).textContent = type === "target" ? "Everyone who hits the target gets a badge." : "Whoever trains the most days wins a badge.";
-    });
-    $("#csend", el).onclick = async (e) => {
-      const btn = e.currentTarget; btn.disabled = true;
-      try { await api("challenges", { body: { title: $("#cti", el).value, type, from: $("#cf", el).value, to: $("#cto", el).value, target: +$("#ctg", el).value } }); close(); toast("Challenge started"); await load(); }
-      catch (err) { $("#cerr", el).textContent = err.message; btn.disabled = false; }
-    };
-  });
-}
-function showInvite(token) {
-  const link = `${location.origin}/#join/${token}`;
-  sheet(`<h2>Invite link</h2><p class="mute">Anyone with this link can join ${esc(S.cfg.groupName)} for the next 7 days.</p>
-    <input class="in" id="il" readonly value="${esc(link)}" aria-label="Invite link" style="margin-top:12px">
-    <div class="btns" style="margin-top:12px">${navigator.share ? `<button class="btn pri" id="ish">Share</button>` : ""}<button class="btn" id="icp">Copy</button></div>`, (el) => {
-    const sh = $("#ish", el); if (sh) sh.onclick = () => navigator.share({ title: "Join " + S.cfg.groupName, text: `Join ${S.cfg.groupName} on Squad Streak`, url: link }).catch(() => {});
-    $("#icp", el).onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Copied"); } catch { $("#il", el).select(); toast("Select and copy the link"); } };
-  });
-}
-async function renderJoin(token) {
-  let info;
-  try { info = await api("invite/" + token); } catch (e) { return renderLogin(e.message); }
-  app.innerHTML = `<main class="login"><form class="card" id="jf">
-    <img class="logo" src="/icons/logo.svg" alt="">
-    <h1>Join ${esc(info.group)}</h1><p class="mute" style="margin-bottom:18px">${esc(info.by)} invited you. Pick a name and password.</p>
-    <div class="fld"><label class="f" for="jn">Your name</label><input class="in" id="jn" maxlength="30" autocomplete="given-name" required></div>
-    <div class="fld"><label class="f" for="ju">Username (for logging in)</label><input class="in" id="ju" autocapitalize="none" autocomplete="username" required placeholder="e.g. jamie"></div>
-    <div class="fld"><label class="f" for="jp">Password (8+ characters)</label><input class="in" id="jp" type="password" autocomplete="new-password" required></div>
-    <p class="err" id="jerr"></p>
-    <button class="btn pri full" style="margin-top:8px">Join</button>
-    <p class="mute small" style="margin-top:12px;text-align:center">Already have a login? <a href="/" class="linkbtn">Log in</a></p>
-  </form></main>`;
-  $("#jn").oninput = () => { if (!$("#ju").dataset.touched) $("#ju").value = $("#jn").value.toLowerCase().replace(/[^a-z0-9_.-]/g, ""); };
-  $("#ju").oninput = () => { $("#ju").dataset.touched = "1"; };
-  $("#jf").onsubmit = async (e) => {
-    e.preventDefault(); const btn = e.target.querySelector("button"); btn.disabled = true;
-    try { await api("join", { body: { token, name: $("#jn").value, username: $("#ju").value.trim().toLowerCase(), password: $("#jp").value } }); history.replaceState(null, "", "#feed"); store.set("badges", {}); await start(); toast("Welcome to the squad 🔥"); }
-    catch (err) { $("#jerr").textContent = err.message; btn.disabled = false; }
-  };
-}
-
-function openSave() {
-  const ds = saveDays();
-  sheet(`<h2>Streak save</h2><p class="mute">Forgot to post, or couldn't? Ask the squad to save one missed day from the last 3 days. You get one a month, and it needs a majority yes within 48 hours.</p>
-    <div class="types wrapit" style="margin-top:12px">${ds.map((d, i) => `<button class="opt" aria-pressed="${i === 0}" data-sd="${d}">${dayLabel(d)}</button>`).join("")}</div>
-    <div class="fld"><input class="in" id="sr" maxlength="200" placeholder="What happened? (they'll see it)" aria-label="Reason"></div>
-    <p class="err" id="serr"></p><button class="btn pri full" id="ssend">Ask the squad</button>`, (el, close) => {
-    let d = ds[0];
-    el.querySelectorAll("[data-sd]").forEach((b) => b.onclick = () => { el.querySelectorAll("[data-sd]").forEach((x) => x.setAttribute("aria-pressed", x === b)); d = b.dataset.sd; });
-    $("#ssend", el).onclick = async (e) => {
-      const btn = e.currentTarget; btn.disabled = true;
-      try { await api("holidays", { body: { kind: "save", from: d, to: d, reason: $("#sr", el).value } }); close(); toast("Sent. Voting closes in 48 hours"); await load(); }
-      catch (err) { $("#serr", el).textContent = err.message; btn.disabled = false; }
-    };
-  });
-}
-function openGoal() {
-  const mEnd = new Date(S.today.slice(0, 8) + "01T12:00:00Z"); mEnd.setUTCMonth(mEnd.getUTCMonth() + 1); mEnd.setUTCDate(0);
-  const suggest = S.members.length * 15;
-  sheet(`<h2>New squad goal</h2><p class="mute">One target for everyone. Every approved training day counts towards it.</p>
-    <div class="fld"><label class="f" for="gt">Workouts as a squad</label><input class="in" id="gt" type="number" min="1" max="5000" value="${suggest}" inputmode="numeric"></div>
-    <div class="grid2 fld"><div><label class="f" for="gf">From</label><input class="in" id="gf" type="date" value="${S.today.slice(0, 8)}01"></div><div><label class="f" for="gto">To</label><input class="in" id="gto" type="date" min="${S.today}" value="${mEnd.toISOString().slice(0, 10)}"></div></div>
-    <div class="fld"><input class="in" id="gn" maxlength="60" placeholder="Name (optional), e.g. December push" aria-label="Goal name"></div>
-    <p class="err" id="gerr"></p><button class="btn pri full" id="gsend">Set the goal</button>`, (el, close) => {
-    $("#gsend", el).onclick = async (e) => {
-      const btn = e.currentTarget; btn.disabled = true;
-      try { await api("goals", { body: { target: +$("#gt", el).value, from: $("#gf", el).value, to: $("#gto", el).value, title: $("#gn", el).value } }); close(); toast("Goal set"); await load(); }
-      catch (err) { $("#gerr", el).textContent = err.message; btn.disabled = false; }
-    };
-  });
-}
-function openPoll() {
-  sheet(`<h2>New poll</h2>
-    <div class="fld"><input class="in" id="pq" maxlength="120" placeholder="Question, e.g. Which night for football?" aria-label="Question"></div>
-    <div id="pos">${[0, 1, 2].map((i) => `<div class="fld"><input class="in po" maxlength="60" placeholder="Option ${i + 1}${i > 1 ? " (optional)" : ""}" aria-label="Option ${i + 1}"></div>`).join("")}</div>
-    <button class="linkbtn" id="padd" style="margin-top:10px">+ Add an option</button>
-    <p class="mute small" style="margin-top:8px">Closes after 48 hours. Everyone gets a notification.</p>
-    <p class="err" id="perr"></p><button class="btn pri full" id="psend">Ask the squad</button>`, (el, close) => {
-    $("#padd", el).onclick = () => { if (el.querySelectorAll(".po").length >= 6) return; const d = document.createElement("div"); d.className = "fld"; d.innerHTML = `<input class="in po" maxlength="60" placeholder="Option ${el.querySelectorAll(".po").length + 1} (optional)">`; $("#pos", el).append(d); d.querySelector("input").focus(); };
-    $("#psend", el).onclick = async (e) => {
-      const btn = e.currentTarget; btn.disabled = true;
-      try { await api("polls", { body: { question: $("#pq", el).value, options: [...el.querySelectorAll(".po")].map((x) => x.value) } }); close(); toast("Poll sent"); await load(); }
-      catch (err) { $("#perr", el).textContent = err.message; btn.disabled = false; }
-    };
-  });
-}
-function openAttendance(id) {
-  const e = S.events.find((x) => x.id === id); if (!e) return;
-  const R = e.responses || {}, pre = e.attended || S.members.filter((m) => (R[m.username] || {}).r === "going").map((m) => m.username);
-  sheet(`<h2>Who turned up?</h2><p class="mute">${esc(e.activity)} · ${dayLabel(e.date)}${e.time ? " " + esc(e.time) : ""}</p>
-    <div class="card list" style="margin-top:12px">${S.members.map((m) => `<div class="li"><span class="row">${avatar(m.username, "s")}${esc(nameOf(m.username))}${(R[m.username] || {}).r === "going" ? ' <span class="mute small">said yes</span>' : ""}</span><button class="sw" role="switch" aria-checked="${pre.includes(m.username)}" data-au="${esc(m.username)}" aria-label="${esc(m.name)} turned up"></button></div>`).join("")}</div>
-    <button class="btn pri full" id="asave" style="margin-top:14px">Save</button>`, (el, close) => {
-    el.querySelectorAll("[data-au]").forEach((b) => b.onclick = () => b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true"));
-    $("#asave", el).onclick = async (ev) => {
-      const users = [...el.querySelectorAll('[data-au][aria-checked="true"]')].map((x) => x.dataset.au);
-      ev.currentTarget.disabled = true;
-      try { await api(`events/${id}/attendance`, { body: { users } }); close(); toast("Saved"); await load(); } catch (err) { toast(err.message); ev.currentTarget.disabled = false; }
-    };
-  });
-}
-
-/* ---------- streak story: every photo from someone's current streak ---------- */
-async function openStory(u, from) {
-  let r;
-  try { r = await api("story/" + encodeURIComponent(u) + (from ? "?from=" + from : "")); } catch (e) { return toast(e.message); }
-  if (!r.run || !r.posts.length) return openFriend(u);
-  const posts = r.posts, start = Date.parse(r.run.from + "T12:00:00Z");
-  let i = from ? 0 : posts.length - 1, timer = null;
-  const v = document.createElement("div"); v.className = "storyv"; v.setAttribute("role", "dialog"); v.setAttribute("aria-label", `${member(u).name}'s streak story`);
-  v.tabIndex = -1; document.body.append(v);
-  let shut = false;
-  const close = openLayer(v, () => { shut = true; clearTimeout(timer); v.remove(); document.removeEventListener("keydown", key); });
-  const go = (n) => { if (n < 0) n = 0; if (n >= posts.length) return close(); i = n; draw(); };
-  const key = (e) => { if (topLayer() && topLayer().el !== v) return; if (e.key === "ArrowRight") go(i + 1); if (e.key === "ArrowLeft") go(i - 1); };
-  document.addEventListener("keydown", key);
-  function draw() {
-    clearTimeout(timer);
-    const p = posts[i], dayN = Math.round((Date.parse(p.date + "T12:00:00Z") - start) / 864e5) + 1;
-    v.innerHTML = `<div class="sbars">${posts.map((_, k) => `<i class="${k < i ? "done" : k === i ? "now" : ""}"></i>`).join("")}</div>
-      <div class="shead"><button class="who" data-sw>${avatar(u, "s")}<span><b>${esc(member(u).name)}</b><small>${r.run.live ? "" : "Ended streak · "}Day ${dayN} of ${r.run.len} ${ic("flame")}</small></span></button><button class="cbtn" data-sx aria-label="Close">${ic("x")}</button></div>
-      <img src="/api/photo/${esc(p.photo)}" alt="${esc(p.activity)} on ${dayLabel(p.date)}">
-      <div class="sfoot">${p.pb ? `<span class="pbbanner sm">🏆 ${esc(pbText(p.pb))}</span>` : ""}<b>${esc(p.activity && p.activity !== "Workout" ? p.activity : "Workout")} · ${dayLabel(p.date)}</b>${p.user !== u ? `<span>with ${esc(nameOf(p.user))}</span>` : ""}${p.note ? `<span>${esc(p.note)}</span>` : ""}</div>
-      <button class="snav l" aria-label="Previous"></button><button class="snav r" aria-label="Next"></button>`;
-    v.querySelector("[data-sx]").onclick = close;
-    v.querySelector("[data-sw]").onclick = () => { close(); if (!topLayer()) openFriend(u); };
-    const tapped = () => Date.now() - (+v.dataset.down || Date.now()) < 350; // a long hold was a pause, not a tap
-    v.querySelector(".snav.l").onclick = () => { if (tapped()) go(i - 1); };
-    v.querySelector(".snav.r").onclick = () => { if (tapped()) go(i + 1); };
-    // the timer waits for the photo, and holding a finger down pauses it
-    const img = $("img", v), bar = $(".sbars .now", v); v.classList.add("wait");
-    let left = 4500, from = 0;
-    const play = () => { if (shut || v.classList.contains("held")) return; v.classList.remove("wait"); from = Date.now(); clearTimeout(timer); timer = setTimeout(() => go(i + 1), left); };
-    const pause = () => { if (from) left -= Date.now() - from; from = 0; clearTimeout(timer); };
-    if (img.complete && img.naturalWidth) play(); else { img.onload = play; img.onerror = play; }
-    v.onpointerdown = (e) => { if (!e.target.closest(".snav")) return; v.dataset.down = Date.now(); v.classList.add("held"); pause(); };
-    v.onpointerup = v.onpointercancel = () => { if (!v.classList.contains("held")) return; v.classList.remove("held"); if (bar.isConnected) play(); };
-    if (posts[i + 1]) new Image().src = `/api/photo/${posts[i + 1].photo}`;
-  }
-  draw(); v.focus();
-}
-
-/* ---------- login ---------- */
-function renderLogin(msg = "") {
-  app.innerHTML = `<main class="login"><form class="card" id="lf">
-    <img class="logo" src="/icons/logo.svg" alt="">
-    <h1>Squad Streak</h1><p class="mute" style="margin-bottom:18px">Log in to see how the squad's doing.</p>
-    <div class="fld"><label class="f" for="u">Username</label><input class="in" id="u" autocomplete="username" autocapitalize="none" required></div>
-    <div class="fld"><label class="f" for="p">Password</label><input class="in" id="p" type="password" autocomplete="current-password" required></div>
-    <p class="err" id="lerr">${esc(msg)}</p>
-    <button class="btn pri full" style="margin-top:8px">Log in</button>
-    <p class="mute small" style="margin-top:14px;text-align:center">Forgotten your password? Ask whoever runs your group to reset it.</p>
-  </form></main>`;
-  $("#lf").onsubmit = async (e) => {
-    e.preventDefault(); const btn = e.target.querySelector("button"); btn.disabled = true;
-    try { await api("login", { body: { username: $("#u").value.trim(), password: $("#p").value } }); await start(); }
-    catch (err) { $("#lerr").textContent = err.message; btn.disabled = false; }
-  };
-}
+const uname = () => $("#un").value.trim().toLowerCase();
+FORMS.login = (f) => enter(f, () => api("login", { body: { username: uname(), password: $("#pw").value } }));
+FORMS.reset = (f) => enter(f, () => api("reset", { body: { username: uname(), code: $("#rc").value, password: $("#pw").value } }), null);
+FORMS.join = (f) => enter(f, () => api("join", { body: { token: invite.token, name: $("#jn").value, username: uname(), password: $("#pw").value } }), () => [`You're in ${group()}`, "Post your first gym photo to start your streak."]);
+FORMS.link = async (f) => { const m = /([A-Za-z0-9_-]{16,64})\/?$/.exec($("#jl").value.trim()); if (!m) { $(".err", f).textContent = "That doesn't look like an invite link. Paste the whole thing."; return; } await openInvite(m[1]); };
+async function openInvite(token) { authTab = "new"; try { invite = { ...(await api("invite/" + token)), token }; renderWelcome(); } catch (e) { invite = null; renderWelcome(e.message); } }
 
 /* ---------- start ---------- */
-async function start() {
-  await load();
-  queue = await outbox.all(S.me.username); changed();
-  route(); flush();
-}
+async function start() { await load(); queue = await outbox.all(me()); changed(); tab = "start"; route(); flush(); celebrate(); }
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
   // tapping a notification while the app is open
-  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.go) { location.hash = e.data.go; refresh(); } if (e.data && e.data.refresh) refresh(); });
+  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.go) { if (location.hash === e.data.go) route(); else location.hash = e.data.go; refresh(); } if (e.data && e.data.refresh) refresh(); });
 }
+addEventListener("hashchange", () => { const j = !S && /^#join\/([\w-]{16,64})$/.exec(location.hash); if (j) openInvite(j[1]); });
 (async () => {
-  const join = /^#join\/([A-Za-z0-9_-]{16,64})$/.exec(location.hash);
+  const join = /^#join\/([\w-]{16,64})$/.exec(location.hash), last = join ? null : store.get("state");
   // show what was on screen last time straight away, then refresh it
-  const last = join ? null : store.get("state");
-  if (last && last.me && last.members) { S = last; try { queue = await outbox.all(S.me.username); render(); } catch { S = null; store.del("state"); } }
-  try { await start(); } catch (e) {
-    if (S) { route(); return; }          // offline, showing the last known screen
-    if (join) return renderJoin(join[1]);
-    renderLogin(e instanceof Offline ? e.message : "");
-  }
+  if (last && last.me && last.members && last.cfg) { S = last; try { queue = await outbox.all(me()); tab = "start"; route(); } catch { S = null; store.del("state"); } }
+  try { if (S) { await load(); flush(); celebrate(); } else await start(); } catch (e) { if (S) return; if (join) return openInvite(join[1]); renderWelcome(e instanceof Offline ? e.message : ""); }
 })();

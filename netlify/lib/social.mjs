@@ -2,6 +2,7 @@
 // challenges and recurring plans. Used by the API and the scheduled reminders function.
 import { BADGES } from "../../public/badges.js";
 import { streak, groupStreak, daysIn } from "../../public/streak.js";
+import { monthlyAwards } from "../../public/awards.js";
 import { items, index, settings, getCfg, localDate, activeMembers, allDayIndexes, update, rid, notify, addDays, setDayCount, listItems, listAll } from "./core.mjs";
 
 export { listItems };
@@ -35,10 +36,10 @@ export async function checkMilestones(user, later) {
   const name = (members.find((m) => m.username === user) || {}).name || user;
   const total = Object.values(days).filter((n) => n > 0).length;
   const s = streak(days, hols.filter((h) => h.user === user), today, cfg.restDays);
-  if (total >= 1) await award(user, "first", `${name} posted their first workout`, later);
+  if (total >= 1) await award(user, "first", `${name} posted their first snap`, later);
   for (const [k, b] of Object.entries(BADGES)) {
     if (b.streak && s.current >= b.streak) await award(user, k, `${name} hit a ${b.streak}-day streak`, later);
-    if (b.total && total >= b.total) await award(user, k, `${name} reached ${b.total} workouts`, later);
+    if (b.total && total >= b.total) await award(user, k, `${name} reached ${b.total} sessions`, later);
   }
 }
 
@@ -69,6 +70,7 @@ export async function weeklyRecap(now, later, force = false) {
   const hour = +new Intl.DateTimeFormat("en-GB", { timeZone: cfg.tz, hour: "2-digit", hourCycle: "h23" }).format(new Date(now));
   const dow = new Date(today + "T12:00:00Z").getUTCDay();
   if (!force && !(dow === 0 && hour >= 20)) return false;
+  if (!force && cfg.off.includes("recap")) return false;
   const ws = weekStart(today);
   return doOnce("recap", ws, async () => {
     const [members, days, hols] = await Promise.all([activeMembers(), allDayIndexes(), listItems("h/")]);
@@ -88,7 +90,7 @@ export async function weeklyRecap(now, later, force = false) {
     };
     await items().setJSON("m/" + card.id, card);
     const name = (u) => (members.find((m) => m.username === u) || {}).name || u;
-    later(notify(us, { title: "Your week in Squad Streak", body: top.length ? `${top.map(name).join(" & ")} trained most (${rows[0].days} day${rows[0].days === 1 ? "" : "s"}). Tap for the recap.` : "Tap for the recap.", url: "/#feed", tag: "recap" }));
+    later(notify(us, { title: "Your week in the gym", body: top.length ? `${top.map(name).join(" & ")} trained most (${rows[0].days} day${rows[0].days === 1 ? "" : "s"}). Tap for the recap.` : "Tap for the recap.", url: "/#feed", tag: "recap" }));
   });
 }
 
@@ -215,6 +217,23 @@ export async function checkGoals(later) {
       later(notify(us, { title: text, body: ok ? "Everyone pushed for it. Nice work." : "Go again next month?", url: "/#streaks", tag: "g-" + g.id }));
     }
   }
+}
+
+/* ---------- monthly awards (on the 1st) ---------- */
+export async function monthlyAwardsCard(later, force = false) {
+  const cfg = await getCfg(), today = localDate(cfg.tz);
+  if (!force && cfg.off.includes("awards")) return false;
+  const month = addDays(today.slice(0, 8) + "01", -1).slice(0, 7);
+  const run = async () => {
+    const [members, days, holidays, posts] = await Promise.all([activeMembers(), allDayIndexes(), listItems("h/"), listItems(`w/${month}/`)]);
+    const us = members.map((m) => m.username), awards = monthlyAwards({ month, today, users: us, days, holidays, posts, restDays: cfg.restDays });
+    if (!awards.length) return;
+    const label = new Date(month + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" });
+    const card = { id: "aw" + month.replace("-", ""), kind: "awards", month, label, awards, created: Date.now(), reactions: {}, comments: [] };
+    await items().setJSON("m/" + card.id, card);
+    later(notify(us, { title: `${label} awards are in 🏆`, body: "Tap to watch the reveal.", url: "/#post/m/" + card.id, tag: "awards" }));
+  };
+  return force ? run() : doOnce("awards", month, run);
 }
 
 /* ---------- month in review (on the 1st) ---------- */

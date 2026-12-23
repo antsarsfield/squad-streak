@@ -1,0 +1,70 @@
+// The Let's Gym look: icons, logo, badges, medals and award icons, all drawn as SVG.
+import { BADGES } from "/badges.js";
+
+export const I = {
+  home: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 10.5 12 4l8 6.5V20H15v-5.5H9V20H4z"/></svg>',
+  feed: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>',
+  plus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  trophy: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7M10 17h4v3h-4z"/></svg>',
+  user: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.4-3.6 4.2-5.2 7.5-5.2s6.1 1.6 7.5 5.2" stroke-linecap="round"/></svg>',
+  bell: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/></svg>',
+  back: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  x: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17l9-10"/></svg>',
+  flame: '<svg width="16" height="16" viewBox="0 0 24 24" fill="#FF6A2C"><path d="M12 2c1 4 5 5.5 5 11a5 5 0 0 1-10 0c0-2.5 1.2-4 2.5-5 .2 2 1 3 2 3.5C11 8 11.5 5 12 2z"/></svg>',
+  clock: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FF6A2C" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  gear: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
+  flag: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 21V4h11l-1.5 4L16 12H5"/></svg>',
+  send: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  snow: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 2 3-2M9 20l3-2 3 2"/></svg>',
+  flip: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round"><path d="M5.4 10.2A7 7 0 0 1 16.4 6.8"/><path d="M19.6 5.2l-.5 5-4.6-2.1z" fill="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M18.6 13.8A7 7 0 0 1 7.6 17.2"/><path d="M4.4 18.8l.5-5 4.6 2.1z" fill="#fff" stroke-width="1" stroke-linejoin="round"/></svg>',
+  dual: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><rect x="6" y="6" width="6" height="8" rx="1.6" fill="currentColor"/></svg>',
+  menu: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+  cam: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+  moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+  shield: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4" stroke-linecap="round"/></svg>',
+  search: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+  group: '<svg width="44" height="44" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.5" r="3.4"/><circle cx="5.2" cy="9.3" r="2.5" opacity=".7"/><circle cx="18.8" cy="9.3" r="2.5" opacity=".7"/><path d="M5.8 19.5c0-3.6 2.8-6.3 6.2-6.3s6.2 2.7 6.2 6.3z"/><path d="M.8 19.5c0-2.8 2-4.8 4.5-4.8 1 0 1.9.3 2.6.8-1.3 1.2-2.1 2.6-2.3 4z" opacity=".7"/><path d="M23.2 19.5c0-2.8-2-4.8-4.5-4.8-1 0-1.9.3-2.6.8 1.3 1.2 2.1 2.6 2.3 4z" opacity=".7"/></svg>',
+  crown: '<svg class="crown" width="34" height="24" viewBox="0 0 34 24" aria-hidden="true"><defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF2B0"/><stop offset="1" stop-color="#E3A20B"/></linearGradient></defs><path d="M3 20 1 5l9 7 7-11 7 11 9-7-2 15z" fill="url(#cg)" stroke="#B8860B" stroke-width="1.2" stroke-linejoin="round"/><circle cx="17" cy="13" r="2" fill="#fff"/></svg>',
+};
+// icons from the sprite (Lucide), for everything the set above doesn't cover
+export const ic = (n, size = 18) => `<svg class="i" width="${size}" height="${size}" aria-hidden="true"><use href="/sprite.svg#${n}"/></svg>`;
+// one of the icons above at another size
+export const at = (name, size) => I[name].replace(/width="\d+"/, `width="${size}"`).replace(/height="\d+"/, `height="${size}"`);
+export const chevron = I.back.replace("M15 5l-7 7 7 7", "M9 5l7 7-7 7");
+const tick = (d, w = 3) => `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+// what each kind of day is called, and the small symbol on someone's ring
+export const DAY = {
+  g: ["Trained", tick("M5 12.5l4.5 4.5L19 7.5", 3.4)],
+  r: ["Rest day", '<svg width="12" height="12" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M15.5 3.5a8.5 8.5 0 1 0 5 15.4A9 9 0 0 1 15.5 3.5z"/></svg>'],
+  p: ["Waiting for a yes", tick("M12 6v6l4 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", 2.6)],
+  q: ["Flagged", '<svg width="11" height="11" viewBox="0 0 24 24" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4h11l-1.5 4L16 12H5"/></svg>'],
+  f: ["Frozen", tick("M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7", 2.6)],
+  h: ["Time off", '<svg width="12" height="12" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M21 15.5v-2l-7.5-4.7V4a1.5 1.5 0 0 0-3 0v4.8L3 13.5v2l7.5-2.3V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13.5 18v-4.8z"/></svg>'],
+  x: ["Missed", tick("M7 7l10 10M17 7 7 17", 3)],
+  n: ["Not yet", ""],
+};
+export const WORDMARK = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1259 300" height="40" class="wm" role="img" aria-label="Let’s Gym"><path d="M542.5 122.6 Q519.7 184.3 466.2 217.0 Q488.6 171.7 471.4 149.9 Z" fill="#FF6A2C"/><circle cx="484.2" cy="77.0" r="74" fill="#FF6A2C"/><g transform="translate(484.2 77.0) rotate(-45) scale(.72)" fill="#FFFFFF"><rect x="-48" y="-10" width="96" height="20" rx="3"/><rect x="-44" y="-38" width="24" height="76" rx="5"/><rect x="20" y="-38" width="24" height="76" rx="5"/><rect x="-62" y="-25" width="17" height="50" rx="4"/><rect x="45" y="-25" width="17" height="50" rx="4"/></g><path d="M14.8 162H59.0V264.4H129.6V299.6H14.8ZM153.2 162H272.2V195.0H197.4V214.0H261.4V245.6H197.4V266.6H273.6V299.6H153.2ZM381.8 197.2V299.6H337.6V197.2H292.4V162H426.8V197.2ZM650.6 202.0V204.4H609.2V203.6Q609.2 197.6 604.8 193.6Q600.4 189.6 591.4 189.6Q582.6 189.6 577.9 192.2Q573.2 194.8 573.2 198.6Q573.2 204.0 579.6 206.6Q586.0 209.2 600.2 212.0Q616.8 215.4 627.5 219.1Q638.2 222.8 646.2 231.2Q654.2 239.6 654.4 254Q654.4 278.4 637.9 290.2Q621.4 302.0 593.8 302.0Q561.6 302.0 543.7 291.2Q525.8 280.4 525.8 253H567.6Q567.6 263.4 573.0 266.9Q578.4 270.4 589.8 270.4Q598.2 270.4 603.7 268.6Q609.2 266.8 609.2 261.2Q609.2 256.2 603.1 253.7Q597.0 251.2 583.2 248.4Q566.4 244.8 555.4 240.9Q544.4 237 536.2 228.0Q528.0 219.0 528.0 203.6Q528.0 181.0 545.5 170.3Q563.0 159.6 589.8 159.6Q616.2 159.6 633.2 170.3Q650.2 181.0 650.6 202.0ZM892.2 211.8H850.0Q850.0 203.2 842.4 197.9Q834.8 192.6 824.0 192.6Q808.4 192.6 800.4 200.9Q792.4 209.2 792.4 224.4V237.2Q792.4 252.4 800.4 260.7Q808.4 269.0 824.0 269.0Q834.8 269.0 842.4 263.9Q850.0 258.8 850.0 250.8H818.8V222.8H892.2V299.6H869.4L865.0 286.0Q846.2 302.0 815.8 302.0Q781.6 302.0 764.4 284.1Q747.2 266.2 747.2 230.8Q747.2 195.8 766.7 177.7Q786.2 159.6 822.2 159.6Q842.0 159.6 857.8 165.6Q873.6 171.6 882.9 183.3Q892.2 195.0 892.2 211.8ZM1010 299.6H965.8V246.2L911.2 162H962L988.4 207.8H989.2L1015.6 162H1063.8L1010 246.2ZM1203.4 299.6V250Q1203.4 240.8 1204.1 231.1Q1204.8 221.4 1205.6 214.8Q1206.4 208.2 1206.6 206.4H1205.8L1180.4 299.6H1145.8L1120.2 206.6H1119.4Q1119.6 208.4 1120.5 214.9Q1121.4 221.4 1122.2 231.1Q1123.0 240.8 1123.0 250V299.6H1082.4V162H1144.8L1165.6 241.4H1166.4L1187.0 162H1247.2V299.6Z" fill="currentColor"/></svg>`;
+export const MEDALS = { 1: ["gold", "#FFF2B0", "#F5C531", "#B8860B"], 2: ["silver", "#FFFFFF", "#C9D1D9", "#7D8893"], 3: ["bronze", "#FBD3B0", "#D4874F", "#8A4A20"] };
+
+/* ---------- badges ---------- */
+const TIER = { first: ["#FF9EC4", "#E5397A", "#fff"], month: ["#FFF2B0", "#E3A20B", "#5A3A00"], challenge: ["#CDA8FF", "#5B2FD6", "#fff"],
+  s7: ["#F6B98A", "#B5612F", "#fff"], s14: ["#F4F7FA", "#9AA6B0", "#2B2724"], s30: ["#FFE58A", "#E39A0E", "#5A3A00"], s50: ["#FFB36B", "#FF3D17", "#fff"], s100: ["#CDA8FF", "#5B2FD6", "#fff"], s365: ["rainbow", "", "#fff"],
+  w25: ["#D8F5B0", "#5E9E1F", "#fff"], w50: ["#8FEAD9", "#119C88", "#fff"], w100: ["#9CCBFF", "#2459D6", "#fff"], w250: ["#4A4542", "#0E0D0C", "#FFD66B"] };
+const SHAPE = { s: "M32 4c8 5 16 7 26 7v24c0 16-11 27-26 33C17 62 6 51 6 35V11c10 0 18-2 26-7z", g: "M32 4l26 15v32L32 66 6 51V19z", f: "M32 3l6 9 10-3 1 11 10 4-5 9 5 9-10 4-1 11-10-3-6 9-6-9-10 3-1-11-10-4 5-9-5-9 10-4 1-11 10 3z" };
+// The colours live once in the page, so the same badge can be drawn many times and redrawn without flicker.
+export const badgeColours = () => `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>${Object.entries(TIER).map(([id, [a, b]]) => (a === "rainbow"
+  ? `<linearGradient id="bg-${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF5F6D"/><stop offset=".35" stop-color="#FFC371"/><stop offset=".65" stop-color="#4FD1C5"/><stop offset="1" stop-color="#7F5AF0"/></linearGradient>`
+  : `<linearGradient id="bg-${id}" x1="0" y1="0" x2=".3" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`)).join("")}</defs></svg>`;
+export function badgeSvg(id, px, earned = true) {
+  const b = BADGES[id], sh = SHAPE[b.c], fs = b.n.length > 2 ? 15 : b.n.length > 1 ? 19 : 22;
+  return `<svg class="bsvg" width="${px}" height="${px * 72 / 64}" viewBox="0 0 64 72" aria-hidden="true">
+    <path d="${sh}" fill="${earned ? `url(#bg-${id})` : "none"}" stroke="${earned ? "rgba(255,255,255,.55)" : "var(--rest)"}" stroke-width="${earned ? 1.5 : 2}" ${earned ? "" : 'stroke-dasharray="4 3"'}/>
+    ${earned ? `<path d="${sh}" fill="#fff" opacity=".18" transform="translate(32 36) scale(.62) translate(-32 -40)"/><ellipse cx="22" cy="24" rx="9" ry="5" fill="#fff" opacity=".35" transform="rotate(-30 22 24)"/>` : ""}
+    <text x="32" y="${b.c === "s" ? 47 : 41}" text-anchor="middle" font-family="Inter Tight,system-ui,sans-serif" font-weight="800" font-size="${fs}" fill="${earned ? TIER[id][2] : "var(--mute)"}">${b.n}</text></svg>`;
+}
+
+/* ---------- monthly awards ---------- */
+const AWARD_ART = {trophy:'<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M9 20h6" stroke="#fff" stroke-width="2" fill="none" stroke-linejoin="round"/>',target:'<circle cx="12" cy="12" r="7" stroke="#fff" stroke-width="2" fill="none"/><circle cx="12" cy="12" r="2.5" fill="#fff"/>',up:'<path d="M5 16l5-5 3 3 6-7M14 7h5v5" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',heart:'<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="#fff"/>'};
+const AWARD_LOOK = { mvp: ["#FFF2B0", "#E3A20B", "trophy"], con: ["#9CCBFF", "#2459D6", "target"], cb: ["#8FEAD9", "#119C88", "up"], hype: ["#FF9EC4", "#E5397A", "heart"] };
+export const awardIcon = (k, px) => { const [a, b, art] = AWARD_LOOK[k]; return `<span class="awi" style="width:${px}px;height:${px}px;background:linear-gradient(150deg,${a},${b})"><svg width="${px * 0.55}" height="${px * 0.55}" viewBox="0 0 24 24" aria-hidden="true">${AWARD_ART[art]}</svg></span>`; };

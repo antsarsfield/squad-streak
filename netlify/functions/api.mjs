@@ -1,4 +1,4 @@
-// Squad Streak API: one Netlify Function that handles every /api/* request.
+// Let's Gym API: one Netlify Function that handles every /api/* request.
 // Storage: Netlify Blobs (built in, nothing extra to sign up for).
 // Required environment variables (Netlify > Site configuration > Environment variables):
 //   SESSION_SECRET   long random string (32+ characters) used to sign login cookies
@@ -9,13 +9,13 @@
 import crypto from "node:crypto";
 import { getVapid, pushStore, validSub } from "../lib/push.mjs";
 import {
-  users, items, photos, settings, getCfg, DEFAULT_CFG, localDate, validDate, TIME, addDays, daysBetween,
+  users, items, photos, settings, getCfg, DEFAULT_CFG, FEATURES, localDate, validDate, TIME, addDays, daysBetween,
   update, allUsers, activeMembers, pubMember, decide, setDayCount, allDayIndexes, rid, wKey, WID, ID, notify,
   decideTimeOff, votingClosed, localMinutes, localDateOf, index, PREFS, listAll, listItems,
 } from "../lib/core.mjs";
 import { allBadges, checkMilestones, groupStreakInfo, createEvent, syncCredit, checkGoals } from "../lib/social.mjs";
 import { REACTIONS } from "../../public/badges.js";
-import { runs, withPending } from "../../public/streak.js";
+import { runs, withPending, streak, freezes, flagOpen } from "../../public/streak.js";
 
 const MAXAGE = 60 * 60 * 24 * 60; // 60 days, renewed while the app is in use
 const UNAME = /^[a-z0-9_.-]{3,32}$/;
@@ -117,7 +117,7 @@ function ics(e, cfg) {
     const [h, mi] = e.time.split(":").map(Number), pad = (n) => String(n).padStart(2, "0");
     when = `DTSTART;TZID=${cfg.tz}:${d}T${pad(h)}${pad(mi)}00\r\nDURATION:PT1H`;
   }
-  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Squad Streak//EN", "BEGIN:VEVENT", `UID:${e.id}@squad-streak`, `DTSTAMP:${stamp}`, when,
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Lets Gym//EN", "BEGIN:VEVENT", `UID:${e.id}@squad-streak`, `DTSTAMP:${stamp}`, when,
     `SUMMARY:${t(e.activity)}`, e.place && `LOCATION:${t(e.place)}`, e.note && `DESCRIPTION:${t(e.note)}`, "END:VEVENT", "END:VCALENDAR"].filter(Boolean).join("\r\n") + "\r\n";
 }
 
@@ -129,6 +129,7 @@ async function castVote(kind, key, u, b, cfg, ctx) {
   const item = await update(items(), key, (cur) => {
     if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
     if (cur.user === u.username) throw Object.assign(new Error("You can't vote on your own"), { status: 400 });
+    if (cur.removed || flagOpen(cur)) throw Object.assign(new Error("This post has been flagged, so it can't be voted on"), { status: 400 });
     if (kind === "h" && votingClosed(cur)) throw Object.assign(new Error("Voting on this has closed"), { status: 400 });
     before = cur.status; owner = cur.user;
     cur.votes = cur.votes || {};
@@ -230,6 +231,26 @@ async function route(req, ctx) {
     await patchUser(name, (cur) => ({ ...cur, fails: 0, lockUntil: 0, lastSeen: Date.now() }));
     return json({ user: pubMember(u) }, 200, { "set-cookie": sessionCookie(req, issue(u)) });
   }
+  // a one-time code from an admin: choose a new password without knowing the old one
+  if (parts[0] === "reset" && m === "POST") {
+    if (secret().length < 16) return fail(500, "Server not set up");
+    const b = await readBody(req), name = str(b.username, 40).toLowerCase(), pw = String(b.password || "");
+    if (pw.length < 8) return fail(400, "Password: at least 8 characters");
+    const code = String(b.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    let ok = false;
+    // every try is counted, and a code stops working after 6 wrong ones, so it can't be guessed
+    const nu = await getUser(name) && await patchUser(name, (cur) => {
+      ok = false;
+      const r = cur.reset;
+      if (!r || cur.disabled || r.exp < Date.now() || r.tries >= 6) return undefined;
+      if (!safeEq(hashPw(code, r.salt), r.hash)) return { ...cur, reset: { ...r, tries: r.tries + 1 } };
+      ok = true;
+      const next = { ...cur, ...newCreds(pw), tv: (cur.tv || 1) + 1, fails: 0, lockUntil: 0, lastSeen: Date.now() };
+      delete next.reset; return next;
+    });
+    if (!ok) return fail(400, "That username and code don't match, or the code has expired. Ask your admin for a new one.");
+    return json({ user: pubMember(nu) }, 200, { "set-cookie": sessionCookie(req, issue(nu)) });
+  }
   if (parts[0] === "logout" && m === "POST") return json({ ok: true }, 200, { "set-cookie": sessionCookie(req, "") });
 
   /* ----- invite links (no login needed) ----- */
@@ -259,7 +280,8 @@ async function route(req, ctx) {
   if (!u) return fail(401, "Please log in");
   const cfg = await getCfg();
   const today = localDate(cfg.tz);
-  const isAdmin = u.role === "admin";
+  const isAdmin = u.role === "admin", isMod = isAdmin || u.role === "co"; // co-admins can invite, reset passwords and remove members
+  const has = (f) => !cfg.off.includes(f);
 
   if (parts[0] === "me" && m === "GET") return json({ user: pubMember(u) });
   // Profile photo: a small square picture each person chooses (from the camera or their photos)
@@ -338,6 +360,7 @@ async function route(req, ctx) {
     const b = await readBody(req);
     const ch = {};
     if (b.name !== undefined) { ch.name = str(b.name, 30); if (!ch.name) return fail(400, "Name can't be empty"); }
+    if (b.bio !== undefined) ch.bio = str(b.bio, 80);
     if (b.color && COLORS.includes(b.color)) ch.color = b.color;
     if (b.units === "kg" || b.units === "lb") ch.units = b.units;
     let cookie = {};
@@ -379,19 +402,25 @@ async function route(req, ctx) {
     const mins = Math.max(0, Math.min(600, Math.round(+b.minutes || 0)));
     const members = await activeMembers();
     const tagged = [...new Set((Array.isArray(b.tags) ? b.tags : []).map(String))].filter((t) => t !== u.username && members.some((x) => x.username === t)).slice(0, 10);
-    const photo = rid();
+    const second = b.photo2 && has("dual") ? parsePhoto(b.photo2) : null; // dual photo: the selfie, shown in the corner
+    if (second && second.buf.length > 600_000) return fail(413, "The second photo is too large");
+    const photo = rid(), photo2 = second ? rid() : null;
+    if (second) await photos().set(photo2, second.buf, { metadata: { type: second.type, user: u.username } });
     await photos().set(photo, buf, { metadata: { type, user: u.username } });
     if (small && small.buf.length < 200_000) await photos().set("sm/" + photo, small.buf, { metadata: { type: small.type } });
     const w = {
       id: `${date}_${cid}`, user: u.username, activity, date, minutes: mins || null, note: str(b.note, 280),
       takenAt: Number.isFinite(+b.takenAt) ? Math.min(+b.takenAt, Date.now()) : Date.now(),
       photo, created: Date.now(), votes: {}, status: "pending",
-      tags: Object.fromEntries(tagged.map((t) => [t, "pending"])), credited: [], pb: str(b.pb, 60),
+      tags: Object.fromEntries(tagged.map((t) => [t, "pending"])), credited: [], pb: str(b.pb, 60), ...(photo2 ? { photo2 } : {}),
     };
     w.status = decide(w, members.filter((x) => x.username !== u.username).length, cfg);
     const saved = await items().setJSON(wKey(w.id), w, { onlyIfNew: true });
-    if (saved && saved.modified === false) { await Promise.all([photos().delete(photo), photos().delete("sm/" + photo)]).catch(() => {}); return json({ workout: await items().get(wKey(w.id), { type: "json" }) }); }
+    if (saved && saved.modified === false) { await Promise.all([photos().delete(photo), photos().delete("sm/" + photo), photo2 && photos().delete(photo2)]).catch(() => {}); return json({ workout: await items().get(wKey(w.id), { type: "json" }) }); }
     if (w.status === "approved") { await setDayCount(u.username, date, +1); ctx.later(checkMilestones(u.username, ctx.later)); ctx.later(checkGoals(ctx.later)); }
+    if (w.status === "approved") ctx.later(notify(members.filter((x) => x.username !== u.username && !tagged.includes(x.username)).map((x) => x.username), {
+      title: w.pb ? `🏆 ${u.name || u.username} set a new PB: ${w.pb}` : `${u.name || u.username} trained: ${activity}`, body: "Tap to see the photo.", url: "/#post/w/" + w.id, tag: "w-" + w.id,
+    }));
     else ctx.later(notify(members.filter((x) => x.username !== u.username && !tagged.includes(x.username)).map((x) => x.username), {
       title: w.pb ? `🏆 ${u.name || u.username} set a new PB: ${w.pb}` : `${u.name || u.username} logged ${activity}`, body: "Check the photo and approve it 👀", url: "/#post/w/" + w.id, tag: "w-" + w.id,
       actions: [{ title: "Approve", path: `workouts/${w.id}/vote`, body: { v: "up" }, done: "Approved ✅" }],
@@ -414,23 +443,97 @@ async function route(req, ctx) {
       if (b.yes) ctx.later(notify([owner], { title: `${u.name || u.username} confirmed they trained with you`, body: act, url: "/#post/w/" + parts[1], tag: "tc-" + parts[1] }));
       return json({ workout: await items().get(key, { type: "json" }) });
     }
+    // Flagging: anyone can question a post that counts. It keeps counting until someone else checks it, for up to 24 hours.
+    if (parts[2] === "flag" && m === "POST") {
+      if (!has("flag")) return fail(400, "Flagging is switched off for this group");
+      const week = Date.now() - 7 * 864e5;
+      if ((u.flags || []).filter((t) => t > week).length >= cfg.flagsPerWeek) return fail(429, `You can flag ${cfg.flagsPerWeek} posts a week, and you've used them all`);
+      const w = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        if (cur.user === u.username) throw Object.assign(new Error("You can't flag your own post"), { status: 400 });
+        if ((cur.tags || {})[u.username] === "yes") throw Object.assign(new Error("You said you were there, so you can't flag it"), { status: 400 });
+        if (cur.status !== "approved") throw Object.assign(new Error("Only posts that count can be flagged"), { status: 400 });
+        if (cur.flag || cur.kept) throw Object.assign(new Error("This has already been flagged and looked at"), { status: 400 });
+        cur.flag = { by: u.username, at: Date.now() }; return cur;
+      });
+      await patchUser(u.username, (cur) => ({ ...cur, flags: [...(cur.flags || []).filter((t) => t > week), Date.now()] }));
+      const checkers = (await activeMembers()).map((x) => x.username).filter((x) => x !== u.username && x !== w.user && (w.tags || {})[x] !== "yes");
+      ctx.later(notify(checkers, { title: `${u.name || u.username} flagged a post`, body: "Does it look like a real session? Have a look and decide.", url: "/#post/w/" + w.id, tag: "f-" + w.id }));
+      ctx.later(notify([w.user], { title: "Your post was flagged", body: "It still counts unless someone else in the group agrees.", url: "/#post/w/" + w.id, tag: "f-" + w.id }));
+      return json({ workout: w });
+    }
+    if (parts[2] === "check" && m === "POST") {
+      const b = await readBody(req), real = b.real === true;
+      let flagger = null;
+      const w = await update(items(), key, (cur) => {
+        if (!cur) throw Object.assign(new Error("Not found"), { status: 404 });
+        if (!flagOpen(cur)) throw Object.assign(new Error("This flag has already been settled"), { status: 400 });
+        if (cur.user === u.username || cur.flag.by === u.username || (cur.tags || {})[u.username] === "yes") throw Object.assign(new Error("Someone else needs to check this one"), { status: 403 });
+        flagger = cur.flag.by;
+        const done = { by: u.username, flagger, at: Date.now() }; delete cur.flag;
+        if (real) cur.kept = done; else { cur.removed = done; cur.status = "denied"; }
+        return cur;
+      });
+      if (!real) { await setDayCount(w.user, w.date, -1); await syncCredit(key, ctx.later); }
+      ctx.later(notify([w.user], { title: real ? `${u.name || u.username} checked your post: it counts ✅` : "Your post doesn't count ❌", body: real ? "The flag has been cleared." : "It was flagged and someone else agreed.", url: "/#post/w/" + w.id, tag: "f-" + w.id }));
+      return json({ workout: await items().get(key, { type: "json" }) });
+    }
     if (m === "DELETE" && !parts[2]) {
       const w = await items().get(key, { type: "json" });
       if (!w) return fail(404, "Not found");
       if (w.user !== u.username && !isAdmin) return fail(403, "Only the person who logged it (or an admin) can delete it");
       await items().delete(key);
-      await Promise.all([photos().delete(w.photo), photos().delete("sm/" + w.photo)]).catch(() => {});
+      await Promise.all([photos().delete(w.photo), photos().delete("sm/" + w.photo), w.photo2 && photos().delete(w.photo2)]).catch(() => {});
       if (w.status === "approved") await setDayCount(w.user, w.date, -1);
       for (const t of w.credited || []) await setDayCount(t, w.date, -1);
       return json({ ok: true });
     }
   }
 
+  /* ----- rest today, and streak freezes ----- */
+  // Rest days are used automatically at midnight. Saying so early tells the group and stops them nudging you.
+  if (parts[0] === "rest" && m === "POST") {
+    const b = await readBody(req);
+    if (b.on) {
+      const [d, hols] = await Promise.all([index().get("days/" + u.username, { type: "json" }), listJSON("h/")]);
+      const s = streak((d && d.d) || {}, hols.filter((h) => h.user === u.username), today, cfg.restDays);
+      if (s.todayDone) return fail(400, "You've already trained today");
+      if (s.restLeft < 1) return fail(400, "No rest days left this week");
+    }
+    const nu = await patchUser(u.username, (cur) => ({ ...cur, rest: b.on ? today : null }));
+    return json({ user: pubMember(nu) });
+  }
+  if (parts[0] === "freeze" && m === "POST") {
+    if (!has("freeze")) return fail(400, "Freezes are switched off for this group");
+    const [d, all] = await Promise.all([index().get("days/" + u.username, { type: "json" }), listJSON("h/")]);
+    const days = (d && d.d) || {}, mine = all.filter((h) => h.user === u.username);
+    if (days[today] > 0) return fail(400, "You've already trained today");
+    if (mine.some((h) => h.status === "approved" && h.from <= today && h.to >= today)) return fail(400, "Today is already covered");
+    const recent = (await workoutsFor(monthsBack(today, 2))).filter((w) => w.user === u.username);
+    if (!streak(withPending(days, recent, today), mine, today, cfg.restDays).current) return fail(400, "There's no streak to freeze yet");
+    if (freezes(days, mine, cfg.freezeEvery).left < 1) return fail(400, `No freezes left. You earn one every ${cfg.freezeEvery} sessions.`);
+    // one record per person per day, so tapping twice can't use two
+    const h = { id: "fz" + today.replace(/-/g, "") + crypto.createHash("sha1").update(u.username).digest("hex").slice(0, 8), user: u.username, kind: "freeze", from: today, to: today, reason: "", created: Date.now(), votes: {}, status: "approved" };
+    await items().setJSON("h/" + h.id, h);
+    return json({ holiday: h });
+  }
+
+  /* ----- share your own weekly recap in the feed (once a week) ----- */
+  if (parts[0] === "recap" && m === "POST") {
+    if (!has("recap")) return fail(400, "Recaps are switched off for this group");
+    const from = addDays(today, -((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7));
+    const mine = (await workoutsFor([...new Set([from.slice(0, 7), today.slice(0, 7)])])).filter((w) => w.user === u.username && w.status === "approved" && w.date >= from).sort((a, b) => a.created - b.created);
+    if (!mine.length) return fail(400, "Post a session first, then share your week");
+    const id = "wr" + from.replace(/-/g, "") + crypto.createHash("sha1").update(u.username).digest("hex").slice(0, 8);
+    const card = await update(items(), "m/" + id, (cur) => ({ reactions: {}, comments: [], created: Date.now(), ...(cur || {}), id, kind: "myweek", user: u.username, from, to: today, days: new Set(mine.map((w) => w.date)).size, posts: mine.map((w) => ({ id: w.id, photo: w.photo })).slice(-9) }));
+    return json({ card });
+  }
+
   /* ----- holidays ----- */
   if (parts[0] === "holidays" && m === "POST" && parts.length === 1) {
     const b = await readBody(req);
     const from = String(b.from || ""), to = String(b.to || "");
-    const kind = ["holiday", "ill", "injury", "save"].includes(b.kind) ? b.kind : "holiday";
+    const kind = ["holiday", "ill", "injury", "other", "save"].includes(b.kind) ? b.kind : "holiday";
     if (!validDate(from) || !validDate(to)) return fail(400, "Pick the dates");
     if (kind === "save") {
       // streak save: one missed day in the last 3 days, once a calendar month, voted on like time off
@@ -457,14 +560,14 @@ async function route(req, ctx) {
     const len = daysBetween(from, to) + 1;
     const maxLen = Math.min(14, +cfg.maxHoliday || 14);
     if (len > maxLen) return fail(400, `Time off can be at most ${maxLen} days`);
-    const mine = (await listJSON("h/")).filter((h) => h.user === u.username && h.status !== "denied");
+    const mine = (await listJSON("h/")).filter((h) => h.user === u.username && h.status !== "denied" && h.kind !== "freeze");
     if (mine.some((h) => !(to < h.from || from > h.to))) return fail(400, "That overlaps a holiday you've already added");
     const members = await activeMembers();
     const h = { id: rid(), user: u.username, kind, from, to, reason: str(b.reason, 200), created: Date.now(), votes: {}, status: "pending" };
     h.status = decideTimeOff(h, members.filter((x) => x.username !== u.username).length);
     await items().setJSON("h/" + h.id, h);
     if (h.status === "pending") ctx.later(notify(members.filter((x) => x.username !== u.username).map((x) => x.username), {
-      title: `${u.name || u.username} asked for time off`, body: `${{ holiday: "Holiday", ill: "Illness", injury: "Injury" }[kind]}, ${from} to ${to}. Vote within 48 hours.`, url: "/#timeoff", tag: "h-" + h.id,
+      title: `${u.name || u.username} asked for time off`, body: `${{ holiday: "Holiday", ill: "Illness", injury: "Injury", other: "Time off" }[kind]}, ${from} to ${to}. Vote within 48 hours.`, url: "/#timeoff", tag: "h-" + h.id,
     }));
     return json({ holiday: h });
   }
@@ -770,7 +873,7 @@ async function route(req, ctx) {
 
   /* ----- admin ----- */
   if (parts[0] === "admin") {
-    if (!isAdmin) return fail(403, "Admins only");
+    if (!isMod) return fail(403, "Admins only");
     if (parts[1] === "invites") {
       if (m === "POST") {
         const token = crypto.randomBytes(18).toString("base64url");
@@ -788,6 +891,9 @@ async function route(req, ctx) {
       const list = await allUsers();
       return json({ users: list.map((x) => ({ ...pubMember(x), disabled: !!x.disabled, lastSeen: x.lastSeen || 0 })).sort((a, b) => a.created - b.created) });
     }
+    // co-admins stop here, apart from resetting a member's password and removing a member (checked below)
+    const coOk = parts[1] === "users" && parts[2] && (m === "DELETE" || (m === "POST" && parts[3] === "code"));
+    if (!isAdmin && !coOk) return fail(403, "Only the admin can do that");
     if (parts[1] === "users" && m === "POST" && !parts[2]) {
       const b = await readBody(req);
       const name = str(b.username, 40).toLowerCase(), pw = String(b.password || "");
@@ -801,6 +907,21 @@ async function route(req, ctx) {
     if (parts[1] === "users" && parts[2]) {
       const t = await getUser(parts[2]);
       if (!t) return fail(404, "No such user");
+      if (!isAdmin && t.role !== "member") return fail(403, "Only the admin can change other admins");
+      if (m === "POST" && parts[3] === "code") {
+        if (t.username === u.username) return fail(400, "Change your own password in Edit profile");
+        const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", code = Array.from({ length: 8 }, () => abc[crypto.randomInt(abc.length)]).join("");
+        const salt = crypto.randomBytes(16).toString("hex");
+        await patchUser(t.username, (cur) => ({ ...cur, reset: { salt, hash: hashPw(code, salt), exp: Date.now() + 864e5, tries: 0 } }));
+        return json({ code: code.slice(0, 4) + "-" + code.slice(4) });
+      }
+      if (m === "POST" && parts[3] === "handover") {
+        if (t.username === u.username || t.disabled) return fail(400, "Pick someone else in the group");
+        await patchUser(t.username, (cur) => ({ ...cur, role: "admin" }));
+        await patchUser(u.username, (cur) => ({ ...cur, role: "member" }));
+        ctx.later(notify([t.username], { title: "You're the admin now", body: `${u.name || u.username} handed the group over to you.`, url: "/#admin", tag: "admin" }));
+        return json({ ok: true });
+      }
       if (m === "DELETE") {
         if (t.username === u.username) return fail(400, "You can't delete yourself");
         await users().delete("u:" + t.username);
@@ -814,7 +935,7 @@ async function route(req, ctx) {
         const ch = {};
         if (b.password !== undefined) { if (String(b.password).length < 8) return fail(400, "Password: at least 8 characters"); Object.assign(ch, newCreds(String(b.password)), { tv: (t.tv || 1) + 1, fails: 0, lockUntil: 0 }); }
         if (typeof b.disabled === "boolean") { if (t.username === u.username) return fail(400, "You can't disable yourself"); ch.disabled = b.disabled; ch.tv = (t.tv || 1) + 1; }
-        if (b.role === "admin" || b.role === "member") { if (t.username === u.username && b.role !== "admin") return fail(400, "You can't remove your own admin role"); ch.role = b.role; }
+        if (["admin", "co", "member"].includes(b.role)) { if (t.username === u.username && b.role !== "admin") return fail(400, "You can't remove your own admin role"); ch.role = b.role; }
         if (b.name !== undefined) ch.name = str(b.name, 30) || t.username;
         const nt = await patchUser(t.username, (cur) => ({ ...cur, ...ch }));
         if (typeof b.disabled === "boolean") await recheckPending(cfg, ctx.later);
@@ -829,6 +950,9 @@ async function route(req, ctx) {
       if (b.need !== undefined) { if (!int(b.need, 0, 10)) return fail(400, "Approvals needed: 0 to 10"); next.need = +b.need; }
       if (b.restDays !== undefined) { if (!int(b.restDays, 0, 6)) return fail(400, "Rest days: 0 to 6"); next.restDays = +b.restDays; }
       if (b.maxHoliday !== undefined) { if (!int(b.maxHoliday, 1, 14)) return fail(400, "Longest time off: 1 to 14 days"); next.maxHoliday = +b.maxHoliday; }
+      if (b.freezeEvery !== undefined) { if (!int(b.freezeEvery, 3, 60)) return fail(400, "Freezes: every 3 to 60 sessions"); next.freezeEvery = +b.freezeEvery; }
+      if (b.flagsPerWeek !== undefined) { if (!int(b.flagsPerWeek, 1, 10)) return fail(400, "Flags: 1 to 10 a week"); next.flagsPerWeek = +b.flagsPerWeek; }
+      if (Array.isArray(b.off)) next.off = FEATURES.filter((f) => b.off.includes(f));
       await settings().setJSON("config", next);
       if (next.need < cfg.need) await recheckPending(next, ctx.later);
       return json({ cfg: next });

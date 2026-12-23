@@ -1,9 +1,8 @@
 // Service worker: installs the app, opens it without signal, keeps photos so they don't download twice,
 // and shows notifications. The app's own files always come from the network when there is one, so new
 // versions show straight away.
-const SHELL = "ss-shell-2", PHOTOS = "ss-photos", KEEP = 250;
-const FILES = ["/", "/app.js", "/ui.js", "/outbox.js", "/share.js", "/streak.js", "/badges.js", "/sprite.svg", "/manifest.webmanifest", "/icons/logo.svg", "/icons/icon-192.png",
-  "/fonts/barlow-latin-400-normal.woff2", "/fonts/barlow-latin-500-normal.woff2", "/fonts/barlow-latin-600-normal.woff2", "/fonts/barlow-latin-700-normal.woff2", "/fonts/barlow-condensed-latin-700-normal.woff2", "/fonts/barlow-condensed-latin-800-normal.woff2"];
+const SHELL = "ss-shell-3", PHOTOS = "ss-photos", KEEP = 250;
+const FILES = ["/", "/app.css", "/app.js", "/look.js", "/ui.js", "/outbox.js", "/share.js", "/streak.js", "/badges.js", "/awards.js", "/sprite.svg", "/manifest.webmanifest", "/icons/logo.svg", "/icons/icon-192.png", "/fonts/inter-tight.woff2"];
 
 self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES))); });
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
@@ -42,7 +41,7 @@ self.addEventListener("push", (e) => {
   try { m = e.data ? e.data.json() : {}; } catch { m = { body: e.data && e.data.text() }; }
   const actions = (Array.isArray(m.actions) ? m.actions : []).slice(0, 2);
   e.waitUntil(Promise.all([
-    self.registration.showNotification(m.title || "Squad Streak", {
+    self.registration.showNotification(m.title || "Let’s Gym", {
       body: m.body || "", icon: "/icons/icon-192.png", badge: "/icons/badge-96.png",
       tag: m.tag || "ss", data: { url: m.url || "/", actions },
       actions: actions.map((a, i) => ({ action: "a" + i, title: a.title })), // buttons, on phones that show them
